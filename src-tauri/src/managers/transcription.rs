@@ -1697,9 +1697,9 @@ fn lock_perf(perf: &Mutex<StreamPerf>) -> MutexGuard<'_, StreamPerf> {
 /// How long to wait for the remote server. Generous, because a server that
 /// is busy with a long file answers only after finishing it.
 const REMOTE_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(300);
-/// A server that is down refuses or ignores the connection; don't make the
-/// user wait long before the local fallback takes over.
-const REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Covers a cloud API behind a slow VPN (WARP connects took 2 to 4 s); a down
+/// server still hands over to the local fallback within this.
+const REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout of the reachability probe at recording start. A server on the
 /// local network or the same machine accepts a connection in milliseconds.
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
