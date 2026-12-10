@@ -407,6 +407,14 @@ async changeRemoteTranscriptionApiKeySetting(apiKey: string) : Promise<Result<nu
     else return { status: "error", error: e  as any };
 }
 },
+async changeRemoteTranscriptionModelSetting(model: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_model_setting", { model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeRemoteTranscriptionFallbackSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_fallback_setting", { enabled }) };
@@ -1232,7 +1240,12 @@ remote_transcription_url?: string;
  * Optional API key, sent as `Authorization: Bearer <key>`. Empty sends
  * no header, which is what a local server without auth expects.
  */
-remote_transcription_api_key?: SecretString; 
+remote_transcription_api_key?: SecretString;
+/**
+ * The `model` field of the request. Local Whisper servers ignore it;
+ * hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
+ */
+remote_transcription_model?: string;
 /**
  * When the remote server fails, load the local model and transcribe
  * with it instead of losing the recording.

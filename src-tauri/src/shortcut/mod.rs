@@ -1442,6 +1442,18 @@ pub fn change_remote_transcription_api_key_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_remote_transcription_model_setting(
+    app: AppHandle,
+    model: String,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_transcription_model = model.trim().to_string();
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_remote_transcription_fallback_setting(
     app: AppHandle,
     enabled: bool,

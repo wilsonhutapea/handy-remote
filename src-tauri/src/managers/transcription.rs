@@ -1807,11 +1807,12 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
     // the local whisper path does.
     let prompt = settings.custom_words.join(", ");
     let api_key = settings.remote_transcription_api_key.trim().to_string();
-    let wav = encode_wav(audio)?;
+    let audio_file = encode_ogg_opus(audio)?;
 
     let (status, body) = send_remote_request(RemoteRequest {
         url: url.clone(),
-        wav,
+        audio_file,
+        model: settings.remote_transcription_model.trim().to_string(),
         language: send_language.then_some(language),
         prompt,
         api_key,
@@ -1871,7 +1872,9 @@ impl std::error::Error for RemoteTimedOut {}
 
 struct RemoteRequest {
     url: String,
-    wav: Vec<u8>,
+    /// Ogg Opus, from [`encode_ogg_opus`].
+    audio_file: Vec<u8>,
+    model: String,
     language: Option<String>,
     prompt: String,
     api_key: String,
@@ -1879,7 +1882,7 @@ struct RemoteRequest {
     connect_timeout: Duration,
 }
 
-/// POST a WAV file to an OpenAI-compatible audio endpoint and return the
+/// POST an audio file to an OpenAI-compatible audio endpoint and return the
 /// status and body of the answer. Transport failures come back as
 /// [`RemoteUnreachable`] or [`RemoteTimedOut`] where they can be told apart.
 fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, String)> {
@@ -1891,11 +1894,11 @@ fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, Strin
             let mut form = reqwest::multipart::Form::new()
                 .part(
                     "file",
-                    reqwest::multipart::Part::bytes(req.wav)
-                        .file_name("audio.wav")
-                        .mime_str("audio/wav")?,
+                    reqwest::multipart::Part::bytes(req.audio_file)
+                        .file_name("audio.ogg")
+                        .mime_str("audio/ogg")?,
                 )
-                .text("model", "whisper-1")
+                .text("model", req.model)
                 .text("response_format", "json");
             if let Some(language) = req.language {
                 form = form.text("language", language);
@@ -1949,12 +1952,13 @@ fn probe_remote_responsiveness(
     if base_url.is_empty() {
         return RemoteServerState::Offline;
     }
-    let Ok(wav) = encode_wav(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES]) else {
+    let Ok(audio_file) = encode_ogg_opus(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES]) else {
         return RemoteServerState::Offline;
     };
     let result = send_remote_request(RemoteRequest {
         url: format!("{}/audio/transcriptions", base_url),
-        wav,
+        audio_file,
+        model: settings.remote_transcription_model.trim().to_string(),
         language: None,
         prompt: String::new(),
         api_key: settings.remote_transcription_api_key.trim().to_string(),
@@ -1971,23 +1975,73 @@ fn probe_remote_responsiveness(
     }
 }
 
-/// 16 kHz mono 16-bit PCM WAV in memory, the same format Handy saves recordings in.
-fn encode_wav(samples: &[f32]) -> Result<Vec<u8>> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 16000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut cursor = std::io::Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
-    {
-        let mut writer = hound::WavWriter::new(&mut cursor, spec)?;
-        for sample in samples {
-            writer.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
-        }
-        writer.finalize()?;
+/// Upload bitrate. On a test clip MAI-Transcribe 2.5 kept every word down to
+/// 10 kbit/s and misspelled names at 8; 16 leaves headroom for real voices.
+const REMOTE_OPUS_BITRATE: u32 = 16_000;
+
+/// 16 kHz mono Ogg Opus (RFC 7845) in memory, about 1/18 the size of WAV so
+/// the upload stays fast on a slow link.
+fn encode_ogg_opus(samples: &[f32]) -> Result<Vec<u8>> {
+    use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+    use opusic_c::{Application, Bitrate, Channels, Encoder, SampleRate, Signal};
+
+    const FRAME: usize = 320; // 20 ms at 16 kHz
+    const SERIAL: u32 = 1;
+    // Ogg Opus granule positions count 48 kHz samples whatever the input rate.
+    const GRANULE_PER_SAMPLE: u64 = 3;
+    let opus_err = |e: opusic_c::ErrorCode| anyhow::anyhow!("Opus encoder error: {:?}", e);
+
+    let mut encoder =
+        Encoder::new(Channels::Mono, SampleRate::Hz16000, Application::Voip).map_err(opus_err)?;
+    encoder
+        .set_bitrate(Bitrate::Value(REMOTE_OPUS_BITRATE))
+        .map_err(opus_err)?;
+    encoder.set_signal(Signal::Voice).map_err(opus_err)?;
+    let lookahead = encoder.get_look_ahead().map_err(opus_err)? as usize;
+    let pre_skip = lookahead as u64 * GRANULE_PER_SAMPLE;
+    let end_granule = pre_skip + samples.len() as u64 * GRANULE_PER_SAMPLE;
+
+    let mut head = Vec::with_capacity(19);
+    head.extend_from_slice(b"OpusHead");
+    head.push(1); // version
+    head.push(1); // channels
+    head.extend_from_slice(&(pre_skip as u16).to_le_bytes());
+    head.extend_from_slice(&16_000u32.to_le_bytes());
+    head.extend_from_slice(&0i16.to_le_bytes()); // output gain
+    head.push(0); // channel mapping family 0: mono or stereo
+    let vendor = b"Handy";
+    let mut tags = Vec::with_capacity(16 + vendor.len());
+    tags.extend_from_slice(b"OpusTags");
+    tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    tags.extend_from_slice(vendor);
+    tags.extend_from_slice(&0u32.to_le_bytes()); // no user comments
+
+    let mut writer = PacketWriter::new(Vec::with_capacity(samples.len() / 8 + 1024));
+    writer.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+    writer.write_packet(tags, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
+
+    // Encode a lookahead's worth of trailing silence too, or the last words
+    // are cut off; the final granule position trims the padding again.
+    let frames = (samples.len() + lookahead).div_ceil(FRAME).max(1);
+    let mut pcm = [0f32; FRAME];
+    let mut packet = [0u8; 1500];
+    for i in 0..frames {
+        let start = (i * FRAME).min(samples.len());
+        let end = ((i + 1) * FRAME).min(samples.len());
+        pcm.fill(0.0);
+        pcm[..end - start].copy_from_slice(&samples[start..end]);
+        let len = encoder
+            .encode_float_to_slice(&pcm, &mut packet)
+            .map_err(opus_err)?;
+        let info = if i + 1 == frames {
+            PacketWriteEndInfo::EndStream
+        } else {
+            PacketWriteEndInfo::NormalPacket
+        };
+        let granule = (((i + 1) * FRAME) as u64 * GRANULE_PER_SAMPLE).min(end_granule);
+        writer.write_packet(packet[..len].to_vec(), SERIAL, info, granule)?;
     }
-    Ok(cursor.into_inner())
+    Ok(writer.into_inner())
 }
 
 struct StreamPerf {
@@ -2553,6 +2607,37 @@ mod tests {
 
     fn languages(codes: &[&str]) -> Vec<String> {
         codes.iter().map(|code| (*code).to_string()).collect()
+    }
+
+    #[test]
+    fn remote_upload_is_small_ogg_opus_that_decodes_to_the_same_audio() {
+        // 3 s of a 220 Hz tone at 16 kHz.
+        let samples: Vec<f32> = (0..48_000)
+            .map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.3)
+            .collect();
+        let ogg = encode_ogg_opus(&samples).unwrap();
+        assert!(ogg.starts_with(b"OggS"));
+        // 16 kbit/s for 3 s is 6 KB; the WAV this replaced was 96 KB.
+        assert!(ogg.len() < 10_000, "upload is {} bytes", ogg.len());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upload.ogg");
+        std::fs::write(&path, &ogg).unwrap();
+        let decoded = crate::audio_toolkit::decode_audio_file(&path).unwrap();
+        // Within two 20 ms frames: the tail padding must not swallow speech.
+        assert!(
+            decoded.len().abs_diff(samples.len()) <= 640,
+            "decoded {} samples, sent {}",
+            decoded.len(),
+            samples.len()
+        );
+        let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+        let ratio = rms(&decoded) / rms(&samples);
+        assert!((0.7..1.3).contains(&ratio), "level ratio {ratio}");
+
+        // The busy probe sends silence; an empty recording must encode too.
+        assert!(encode_ogg_opus(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES]).is_ok());
+        assert!(encode_ogg_opus(&[]).is_ok());
     }
 
     #[test]

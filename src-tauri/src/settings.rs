@@ -613,6 +613,10 @@ pub struct AppSettings {
     /// no header, which is what a local server without auth expects.
     #[serde(default)]
     pub remote_transcription_api_key: SecretString,
+    /// The `model` field of the request. Local Whisper servers ignore it;
+    /// hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
+    #[serde(default = "default_remote_transcription_model")]
+    pub remote_transcription_model: String,
     /// When the remote server fails, load the local model and transcribe
     /// with it instead of losing the recording.
     #[serde(default = "default_remote_transcription_fallback")]
@@ -629,12 +633,17 @@ fn default_remote_transcription_url() -> String {
     "http://127.0.0.1:8000/v1".to_string()
 }
 
+fn default_remote_transcription_model() -> String {
+    "whisper-1".to_string()
+}
+
 fn default_remote_transcription_fallback() -> bool {
     true
 }
 
+/// Off: on a paid API the busy probe is an extra billed request per recording.
 fn default_remote_transcription_busy_timeout_ms() -> u64 {
-    2000
+    0
 }
 
 fn default_model() -> String {
@@ -1142,6 +1151,7 @@ pub fn get_default_settings() -> AppSettings {
         remote_transcription_enabled: false,
         remote_transcription_url: default_remote_transcription_url(),
         remote_transcription_api_key: SecretString::default(),
+        remote_transcription_model: default_remote_transcription_model(),
         remote_transcription_fallback: default_remote_transcription_fallback(),
         remote_transcription_busy_timeout_ms: default_remote_transcription_busy_timeout_ms(),
     }

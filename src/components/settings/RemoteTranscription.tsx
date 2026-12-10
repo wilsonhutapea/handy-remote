@@ -19,11 +19,13 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
     const enabled = getSetting("remote_transcription_enabled") ?? false;
     const url = getSetting("remote_transcription_url") ?? "";
     const apiKey = getSetting("remote_transcription_api_key") ?? "";
+    const model = getSetting("remote_transcription_model") ?? "whisper-1";
     const fallback = getSetting("remote_transcription_fallback") ?? true;
     const busyTimeoutMs =
-      getSetting("remote_transcription_busy_timeout_ms") ?? 2000;
+      getSetting("remote_transcription_busy_timeout_ms") ?? 0;
     const [localUrl, setLocalUrl] = useState(url);
     const [localApiKey, setLocalApiKey] = useState(apiKey);
+    const [localModel, setLocalModel] = useState(model);
 
     useEffect(() => {
       setLocalUrl(url);
@@ -32,6 +34,10 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
     useEffect(() => {
       setLocalApiKey(apiKey);
     }, [apiKey]);
+
+    useEffect(() => {
+      setLocalModel(model);
+    }, [model]);
 
     return (
       <>
@@ -92,6 +98,32 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
               autoComplete="off"
               variant="compact"
               disabled={isUpdating("remote_transcription_api_key")}
+              className="flex-1 min-w-[280px]"
+            />
+          </SettingContainer>
+        )}
+        {enabled && (
+          <SettingContainer
+            title={t("settings.remoteTranscription.model.title")}
+            description={t("settings.remoteTranscription.model.description")}
+            descriptionMode={descriptionMode}
+            grouped={grouped}
+          >
+            <Input
+              type="text"
+              value={localModel}
+              onChange={(event) => setLocalModel(event.target.value)}
+              onBlur={() => {
+                if (localModel !== model) {
+                  updateSetting(
+                    "remote_transcription_model",
+                    localModel.trim(),
+                  );
+                }
+              }}
+              placeholder="whisper-1"
+              variant="compact"
+              disabled={isUpdating("remote_transcription_model")}
               className="flex-1 min-w-[280px]"
             />
           </SettingContainer>
