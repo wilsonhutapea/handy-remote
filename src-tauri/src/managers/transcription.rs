@@ -1694,9 +1694,9 @@ fn lock_perf(perf: &Mutex<StreamPerf>) -> MutexGuard<'_, StreamPerf> {
     perf.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How long to wait for the remote server. Generous, because a server that
-/// is busy with a long file answers only after finishing it.
-const REMOTE_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long to wait for the remote server before falling back. MAI 2.5 on
+/// OpenRouter took 3.5 s for a 4 min recording; a hung request shouldn't block 5 min.
+const REMOTE_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Covers a cloud API behind a slow VPN (WARP connects took 2 to 4 s); a down
 /// server still hands over to the local fallback within this.
 const REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
