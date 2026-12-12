@@ -10,9 +10,9 @@ model on the GPU itself.
 Download the installers from [Releases](https://github.com/Hyroniem/handy-remote/releases/latest):
 
 - `Handy-Remote_<version>_x64-setup.exe` or `.msi`: Windows
-- `Handy-Remote_<version>_aarch64.dmg`: Macs with Apple Silicon (M1 and newer)
-- `Handy-Remote_<version>_x64.dmg`: Macs with an Intel processor
-- `Handy-Remote_<version>_amd64.deb`: Linux
+
+Only Windows is built. To build macOS or Linux again, uncomment its entry in the
+build matrix of `.github/workflows/fork-build.yml`; the release then includes it.
 
 Handy Remote does not update itself: download a new version from Releases.
 
@@ -27,7 +27,7 @@ creates `v<version>-remote.2`, `.3`, and so on.
 The builds are not signed. Windows SmartScreen therefore warns on first launch:
 choose _More info → Run anyway_.
 
-On the Mac the app is not notarized by Apple, so macOS blocks the first launch.
+If the macOS build is turned on: the app is not notarized by Apple, so macOS blocks the first launch.
 Drag Handy from the `.dmg` to Applications, try to open it, then choose _Open Anyway_
 at the bottom of _System Settings → Privacy & Security_. Or in Terminal:
 `xattr -dr com.apple.quarantine /Applications/Handy.app`. Because every build has
