@@ -9,11 +9,19 @@ name: "Fork Build"
 # downloadable. To publish a fork fix on a version that already has a
 # release, run this workflow on main with "Publish a release" checked; that
 # creates v<version>-remote.2, .3, ...
+#
+# "Quick Windows test build" skips the other platforms and the release, and
+# trades a little runtime speed for a much shorter compile (no full LTO).
 on:
   workflow_dispatch:
     inputs:
       release:
         description: "Publish a release, also if this version already has one (then as v<version>-remote.N)"
+        required: false
+        type: boolean
+        default: false
+      quick:
+        description: "Quick Windows test build: Windows only, lighter optimization, never a release"
         required: false
         type: boolean
         default: false
@@ -28,7 +36,23 @@ on:
       - ".github/workflows/fork-build.yml"
 
 jobs:
+  # windows-2025 is the image behind windows-latest; the different label gives
+  # this build its own Rust cache, since its compiler flags differ.
+  quick-build:
+    if: inputs.quick
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: "windows-2025"
+      target: "x86_64-pc-windows-msvc"
+      build-args: "-- --config profile.release.lto=false --config profile.release.codegen-units=16"
+      sign-binaries: false
+      asset-prefix: "handy-fork"
+      upload-artifacts: true
+
   build:
+    if: ${{ !inputs.quick }}
     permissions:
       contents: write
     strategy:
