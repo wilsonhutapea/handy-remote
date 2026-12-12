@@ -1454,6 +1454,18 @@ pub fn change_remote_transcription_model_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_remote_transcription_upload_format_setting(
+    app: AppHandle,
+    format: settings::RemoteUploadFormat,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_transcription_upload_format = format;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_remote_transcription_fallback_setting(
     app: AppHandle,
     enabled: bool,

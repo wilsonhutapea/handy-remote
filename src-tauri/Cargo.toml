@@ -66,6 +66,7 @@ symphonia-adapter-libopus = "0.2.9"
 # Encodes remote-transcription uploads as Ogg Opus (same libopus build as above).
 opusic-c = "1.6"
 ogg = "0.9"
+flacenc = { version = "0.5", default-features = false }
 # Resamples a decoded file to 16 kHz; the version handy-recorder already uses.
 rubato = "5"
 handy-recorder = "0.1.2"

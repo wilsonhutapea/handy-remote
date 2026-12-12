@@ -4,7 +4,9 @@ import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { SettingContainer } from "../ui/SettingContainer";
 import { Input } from "../ui/Input";
 import { Slider } from "../ui/Slider";
+import { Dropdown } from "../ui/Dropdown";
 import { useSettings } from "../../hooks/useSettings";
+import type { RemoteUploadFormat } from "@/bindings";
 
 interface RemoteTranscriptionProps {
   descriptionMode?: "inline" | "tooltip";
@@ -20,6 +22,8 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
     const url = getSetting("remote_transcription_url") ?? "";
     const apiKey = getSetting("remote_transcription_api_key") ?? "";
     const model = getSetting("remote_transcription_model") ?? "whisper-1";
+    const uploadFormat =
+      getSetting("remote_transcription_upload_format") ?? "flac";
     const fallback = getSetting("remote_transcription_fallback") ?? true;
     const busyTimeoutMs =
       getSetting("remote_transcription_busy_timeout_ms") ?? 0;
@@ -125,6 +129,33 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
               variant="compact"
               disabled={isUpdating("remote_transcription_model")}
               className="flex-1 min-w-[280px]"
+            />
+          </SettingContainer>
+        )}
+        {enabled && (
+          <SettingContainer
+            title={t("settings.remoteTranscription.uploadFormat.title")}
+            description={t(
+              "settings.remoteTranscription.uploadFormat.description",
+            )}
+            descriptionMode={descriptionMode}
+            grouped={grouped}
+          >
+            <Dropdown
+              options={[
+                { value: "flac", label: "FLAC (lossless)" },
+                { value: "opus96", label: "Opus 96 kbps" },
+                { value: "opus48", label: "Opus 48 kbps" },
+                { value: "opus16", label: "Opus 16 kbps" },
+              ]}
+              selectedValue={uploadFormat}
+              onSelect={(value) =>
+                updateSetting(
+                  "remote_transcription_upload_format",
+                  value as RemoteUploadFormat,
+                )
+              }
+              disabled={isUpdating("remote_transcription_upload_format")}
             />
           </SettingContainer>
         )}

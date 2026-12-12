@@ -10,6 +10,7 @@ import type {
   ShortcutActivation,
   VadBackend,
   LanguageDetectionMode,
+  RemoteUploadFormat,
 } from "@/bindings";
 import { commands } from "@/bindings";
 import { notify } from "@/stores/noticeStore";
@@ -178,6 +179,10 @@ const settingUpdaters: {
     commands.changeRemoteTranscriptionApiKeySetting(value as string),
   remote_transcription_model: (value) =>
     commands.changeRemoteTranscriptionModelSetting(value as string),
+  remote_transcription_upload_format: (value) =>
+    commands.changeRemoteTranscriptionUploadFormatSetting(
+      value as RemoteUploadFormat,
+    ),
   remote_transcription_fallback: (value) =>
     commands.changeRemoteTranscriptionFallbackSetting(value as boolean),
   remote_transcription_busy_timeout_ms: (value) =>

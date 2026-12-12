@@ -741,6 +741,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_remote_transcription_url_setting,
             shortcut::change_remote_transcription_api_key_setting,
             shortcut::change_remote_transcription_model_setting,
+            shortcut::change_remote_transcription_upload_format_setting,
             shortcut::change_remote_transcription_fallback_setting,
             shortcut::change_remote_transcription_busy_timeout_ms_setting,
             shortcut::change_lazy_stream_close_setting,

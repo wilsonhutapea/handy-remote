@@ -415,6 +415,14 @@ async changeRemoteTranscriptionModelSetting(model: string) : Promise<Result<null
     else return { status: "error", error: e  as any };
 }
 },
+async changeRemoteTranscriptionUploadFormatSetting(format: RemoteUploadFormat) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_upload_format_setting", { format }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeRemoteTranscriptionFallbackSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_fallback_setting", { enabled }) };
@@ -1246,6 +1254,7 @@ remote_transcription_api_key?: SecretString;
  * hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
  */
 remote_transcription_model?: string;
+remote_transcription_upload_format?: RemoteUploadFormat;
 /**
  * When the remote server fails, load the local model and transcribe
  * with it instead of losing the recording.
@@ -1415,6 +1424,7 @@ sha256: string | null } } |
  * in a shared cache. Nothing to download.
  */
 "Local"
+export type RemoteUploadFormat = "flac" | "opus96" | "opus48" | "opus16"
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
 export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource; 
 /**

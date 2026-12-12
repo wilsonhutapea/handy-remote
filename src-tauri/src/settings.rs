@@ -144,6 +144,19 @@ pub enum OverlayStyle {
     Live,
 }
 
+/// Audio format sent to the remote server. On 25 min of real dictation,
+/// MAI-Transcribe 2.5 changed 0.3% of words with FLAC (same as resending the
+/// WAV), 1.2% at Opus 96k, 2.0% at 48k and 5.1% at 16k.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteUploadFormat {
+    #[default]
+    Flac,
+    Opus96,
+    Opus48,
+    Opus16,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelUnloadTimeout {
@@ -617,6 +630,8 @@ pub struct AppSettings {
     /// hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
     #[serde(default = "default_remote_transcription_model")]
     pub remote_transcription_model: String,
+    #[serde(default)]
+    pub remote_transcription_upload_format: RemoteUploadFormat,
     /// When the remote server fails, load the local model and transcribe
     /// with it instead of losing the recording.
     #[serde(default = "default_remote_transcription_fallback")]
@@ -1152,6 +1167,7 @@ pub fn get_default_settings() -> AppSettings {
         remote_transcription_url: default_remote_transcription_url(),
         remote_transcription_api_key: SecretString::default(),
         remote_transcription_model: default_remote_transcription_model(),
+        remote_transcription_upload_format: RemoteUploadFormat::default(),
         remote_transcription_fallback: default_remote_transcription_fallback(),
         remote_transcription_busy_timeout_ms: default_remote_transcription_busy_timeout_ms(),
     }

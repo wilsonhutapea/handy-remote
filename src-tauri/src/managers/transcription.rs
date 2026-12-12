@@ -17,7 +17,8 @@ use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
 use crate::settings::{
-    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, TranscribeAcceleratorSetting,
+    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, RemoteUploadFormat,
+    TranscribeAcceleratorSetting,
 };
 use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
@@ -1807,7 +1808,7 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
     // the local whisper path does.
     let prompt = settings.custom_words.join(", ");
     let api_key = settings.remote_transcription_api_key.trim().to_string();
-    let audio_file = encode_ogg_opus(audio)?;
+    let audio_file = encode_upload(audio, settings.remote_transcription_upload_format)?;
 
     let (status, body) = send_remote_request(RemoteRequest {
         url: url.clone(),
@@ -1872,8 +1873,7 @@ impl std::error::Error for RemoteTimedOut {}
 
 struct RemoteRequest {
     url: String,
-    /// Ogg Opus, from [`encode_ogg_opus`].
-    audio_file: Vec<u8>,
+    audio_file: UploadFile,
     model: String,
     language: Option<String>,
     prompt: String,
@@ -1894,9 +1894,9 @@ fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, Strin
             let mut form = reqwest::multipart::Form::new()
                 .part(
                     "file",
-                    reqwest::multipart::Part::bytes(req.audio_file)
-                        .file_name("audio.ogg")
-                        .mime_str("audio/ogg")?,
+                    reqwest::multipart::Part::bytes(req.audio_file.bytes)
+                        .file_name(req.audio_file.name)
+                        .mime_str(req.audio_file.mime)?,
                 )
                 .text("model", req.model)
                 .text("response_format", "json");
@@ -1952,7 +1952,10 @@ fn probe_remote_responsiveness(
     if base_url.is_empty() {
         return RemoteServerState::Offline;
     }
-    let Ok(audio_file) = encode_ogg_opus(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES]) else {
+    let Ok(audio_file) = encode_upload(
+        &[0.0; REMOTE_PROBE_AUDIO_SAMPLES],
+        settings.remote_transcription_upload_format,
+    ) else {
         return RemoteServerState::Offline;
     };
     let result = send_remote_request(RemoteRequest {
@@ -1975,13 +1978,56 @@ fn probe_remote_responsiveness(
     }
 }
 
-/// Upload bitrate. On a test clip MAI-Transcribe 2.5 kept every word down to
-/// 10 kbit/s and misspelled names at 8; 16 leaves headroom for real voices.
-const REMOTE_OPUS_BITRATE: u32 = 16_000;
+struct UploadFile {
+    bytes: Vec<u8>,
+    name: &'static str,
+    mime: &'static str,
+}
 
-/// 16 kHz mono Ogg Opus (RFC 7845) in memory, about 1/18 the size of WAV so
-/// the upload stays fast on a slow link.
-fn encode_ogg_opus(samples: &[f32]) -> Result<Vec<u8>> {
+fn encode_upload(samples: &[f32], format: RemoteUploadFormat) -> Result<UploadFile> {
+    let opus = |bitrate| -> Result<UploadFile> {
+        Ok(UploadFile {
+            bytes: encode_ogg_opus(samples, bitrate)?,
+            name: "audio.ogg",
+            mime: "audio/ogg",
+        })
+    };
+    match format {
+        RemoteUploadFormat::Flac => Ok(UploadFile {
+            bytes: encode_flac(samples)?,
+            name: "audio.flac",
+            mime: "audio/flac",
+        }),
+        RemoteUploadFormat::Opus96 => opus(96_000),
+        RemoteUploadFormat::Opus48 => opus(48_000),
+        RemoteUploadFormat::Opus16 => opus(16_000),
+    }
+}
+
+/// 16 kHz mono 16-bit FLAC in memory: lossless, about 60% of the WAV size.
+fn encode_flac(samples: &[f32]) -> Result<Vec<u8>> {
+    use flacenc::component::BitRepr;
+    use flacenc::error::Verify;
+
+    let pcm: Vec<i32> = samples
+        .iter()
+        .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i32)
+        .collect();
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|e| anyhow::anyhow!("FLAC config error: {:?}", e))?;
+    let source = flacenc::source::MemSource::from_samples(&pcm, 1, 16, 16_000);
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+        .map_err(|e| anyhow::anyhow!("FLAC encoder error: {:?}", e))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream
+        .write(&mut sink)
+        .map_err(|e| anyhow::anyhow!("FLAC write error: {:?}", e))?;
+    Ok(sink.as_slice().to_vec())
+}
+
+/// 16 kHz mono Ogg Opus (RFC 7845) in memory.
+fn encode_ogg_opus(samples: &[f32], bitrate: u32) -> Result<Vec<u8>> {
     use ogg::writing::{PacketWriteEndInfo, PacketWriter};
     use opusic_c::{Application, Bitrate, Channels, Encoder, SampleRate, Signal};
 
@@ -1994,7 +2040,7 @@ fn encode_ogg_opus(samples: &[f32]) -> Result<Vec<u8>> {
     let mut encoder =
         Encoder::new(Channels::Mono, SampleRate::Hz16000, Application::Voip).map_err(opus_err)?;
     encoder
-        .set_bitrate(Bitrate::Value(REMOTE_OPUS_BITRATE))
+        .set_bitrate(Bitrate::Value(bitrate))
         .map_err(opus_err)?;
     encoder.set_signal(Signal::Voice).map_err(opus_err)?;
     let lookahead = encoder.get_look_ahead().map_err(opus_err)? as usize;
@@ -2609,35 +2655,80 @@ mod tests {
         codes.iter().map(|code| (*code).to_string()).collect()
     }
 
-    #[test]
-    fn remote_upload_is_small_ogg_opus_that_decodes_to_the_same_audio() {
+    fn tone_3s() -> Vec<f32> {
         // 3 s of a 220 Hz tone at 16 kHz.
-        let samples: Vec<f32> = (0..48_000)
+        (0..48_000)
             .map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.3)
-            .collect();
-        let ogg = encode_ogg_opus(&samples).unwrap();
-        assert!(ogg.starts_with(b"OggS"));
-        // 16 kbit/s for 3 s is 6 KB; the WAV this replaced was 96 KB.
-        assert!(ogg.len() < 10_000, "upload is {} bytes", ogg.len());
+            .collect()
+    }
 
+    fn decode(file: &UploadFile) -> Vec<f32> {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("upload.ogg");
-        std::fs::write(&path, &ogg).unwrap();
-        let decoded = crate::audio_toolkit::decode_audio_file(&path).unwrap();
-        // Within two 20 ms frames: the tail padding must not swallow speech.
-        assert!(
-            decoded.len().abs_diff(samples.len()) <= 640,
-            "decoded {} samples, sent {}",
-            decoded.len(),
-            samples.len()
-        );
-        let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
-        let ratio = rms(&decoded) / rms(&samples);
-        assert!((0.7..1.3).contains(&ratio), "level ratio {ratio}");
+        let path = dir.path().join(file.name);
+        std::fs::write(&path, &file.bytes).unwrap();
+        crate::audio_toolkit::decode_audio_file(&path).unwrap()
+    }
 
+    #[test]
+    fn remote_opus_uploads_decode_to_the_same_audio() {
+        let samples = tone_3s();
+        for (format, max_bytes) in [
+            (RemoteUploadFormat::Opus16, 10_000),
+            (RemoteUploadFormat::Opus48, 25_000),
+            (RemoteUploadFormat::Opus96, 45_000),
+        ] {
+            let file = encode_upload(&samples, format).unwrap();
+            assert!(file.bytes.starts_with(b"OggS"));
+            assert!(
+                file.bytes.len() < max_bytes,
+                "{format:?} is {} bytes",
+                file.bytes.len()
+            );
+            let decoded = decode(&file);
+            // Within two 20 ms frames: the tail padding must not swallow speech.
+            assert!(
+                decoded.len().abs_diff(samples.len()) <= 640,
+                "{format:?} decoded {} samples, sent {}",
+                decoded.len(),
+                samples.len()
+            );
+            let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            let ratio = rms(&decoded) / rms(&samples);
+            assert!(
+                (0.7..1.3).contains(&ratio),
+                "{format:?} level ratio {ratio}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_flac_upload_is_lossless() {
+        let samples = tone_3s();
+        let file = encode_upload(&samples, RemoteUploadFormat::Flac).unwrap();
+        assert!(file.bytes.starts_with(b"fLaC"));
+        let decoded = decode(&file);
+        assert_eq!(decoded.len(), samples.len());
+        // Only the 16-bit quantization may differ.
+        let worst = decoded
+            .iter()
+            .zip(&samples)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 2.0 / 32_768.0, "max sample error {worst}");
+    }
+
+    #[test]
+    fn every_upload_format_encodes_silence_and_empty_audio() {
         // The busy probe sends silence; an empty recording must encode too.
-        assert!(encode_ogg_opus(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES]).is_ok());
-        assert!(encode_ogg_opus(&[]).is_ok());
+        for format in [
+            RemoteUploadFormat::Flac,
+            RemoteUploadFormat::Opus96,
+            RemoteUploadFormat::Opus48,
+            RemoteUploadFormat::Opus16,
+        ] {
+            assert!(encode_upload(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES], format).is_ok());
+            assert!(encode_upload(&[], format).is_ok(), "{format:?} empty");
+        }
     }
 
     #[test]

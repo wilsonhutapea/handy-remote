@@ -922,6 +922,10 @@
         "title": "Model",
         "description": "Sent as the model field of the request. Local Whisper servers ignore it; for OpenRouter use for example microsoft/mai-transcribe-2.5."
       },
+      "uploadFormat": {
+        "title": "Upload Format",
+        "description": "Audio format sent to the server. Lossless FLAC gives the most accurate transcripts; Opus files are smaller, for slow connections."
+      },
       "fallback": {
         "label": "Terugvallen op lokaal model",
         "description": "Transcribeer met het lokale model als de server niet bereikbaar is of een fout geeft. Handy controleert de server zodra de opname begint, zodat het lokale model al laadt terwijl je spreekt. Reageert de server weer, dan wordt het lokale model ontladen."
