@@ -2017,8 +2017,13 @@ fn encode_flac(samples: &[f32]) -> Result<Vec<u8>> {
         .into_verified()
         .map_err(|e| anyhow::anyhow!("FLAC config error: {:?}", e))?;
     let source = flacenc::source::MemSource::from_samples(&pcm, 1, 16, 16_000);
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+    let mut stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| anyhow::anyhow!("FLAC encoder error: {:?}", e))?;
+    // flacenc counts the short last block as the minimum; the spec excludes it and symphonia rejects the file.
+    stream
+        .stream_info_mut()
+        .set_block_sizes(config.block_size, config.block_size)
+        .map_err(|e| anyhow::anyhow!("FLAC header error: {:?}", e))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
     stream
         .write(&mut sink)
