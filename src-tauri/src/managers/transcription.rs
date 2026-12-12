@@ -1784,6 +1784,28 @@ fn remote_server_reachable(base_url: &str) -> bool {
 #[derive(Deserialize)]
 struct RemoteTranscriptionResponse {
     text: String,
+    /// Only in `verbose_json` answers.
+    #[serde(default)]
+    language: Option<String>,
+}
+
+/// The base language of a code such as `en`, `en-US` or `zh_Hant`, or `None`
+/// for anything else (OpenAI's Whisper reports names like `english`).
+fn base_language_code(code: &str) -> Option<String> {
+    let base = code.split(['-', '_']).next()?.to_ascii_lowercase();
+    ((2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_lowercase())).then_some(base)
+}
+
+/// With the language on auto, the language to resend in when the server
+/// detected one the person doesn't speak: the first spoken language. Auto
+/// detection is kept otherwise, so speech mixing spoken languages still works.
+fn remote_language_retry(reported: Option<&str>, spoken: &[String]) -> Option<String> {
+    let reported = base_language_code(reported?)?;
+    let first = spoken.first()?;
+    let speaks = spoken
+        .iter()
+        .any(|code| base_language_code(code).as_deref() == Some(reported.as_str()));
+    (!speaks).then(|| first.clone())
 }
 
 /// Transcribe via an OpenAI-compatible server (`/audio/transcriptions`, or
@@ -1804,32 +1826,64 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
 
     let language = settings.selected_language.clone();
     let send_language = !settings.translate_to_english && language != "auto";
+    // Only verbose_json answers say which language the server detected.
+    let recheck = !settings.translate_to_english
+        && language == "auto"
+        && !settings.spoken_languages.is_empty();
     // Whisper servers take custom words as the initial prompt, the same way
     // the local whisper path does.
     let prompt = settings.custom_words.join(", ");
     let api_key = settings.remote_transcription_api_key.trim().to_string();
     let audio_file = encode_upload(audio, settings.remote_transcription_upload_format)?;
+    let attempt = |audio_file: UploadFile, language: Option<String>, timeout: Duration| {
+        let (status, body) = send_remote_request(RemoteRequest {
+            url: url.clone(),
+            audio_file,
+            model: settings.remote_transcription_model.trim().to_string(),
+            language,
+            prompt: prompt.clone(),
+            response_format: if recheck { "verbose_json" } else { "json" },
+            api_key: api_key.clone(),
+            timeout,
+            connect_timeout: REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT,
+        })?;
+        if !status.is_success() {
+            return Err(anyhow::anyhow!(
+                "Transcription server returned {}: {}",
+                status,
+                body.trim()
+            ));
+        }
+        serde_json::from_str::<RemoteTranscriptionResponse>(&body)
+            .map_err(|e| anyhow::anyhow!("Unexpected response from server: {}", e))
+    };
 
-    let (status, body) = send_remote_request(RemoteRequest {
-        url: url.clone(),
-        audio_file,
-        model: settings.remote_transcription_model.trim().to_string(),
-        language: send_language.then_some(language),
-        prompt,
-        api_key,
+    let first = attempt(
+        audio_file.clone(),
+        send_language.then(|| language.clone()),
         timeout,
-        connect_timeout: REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT,
-    })?;
-    if !status.is_success() {
-        return Err(anyhow::anyhow!(
-            "Transcription server returned {}: {}",
-            status,
-            body.trim()
-        ));
-    }
-    let text = serde_json::from_str::<RemoteTranscriptionResponse>(&body)
-        .map_err(|e| anyhow::anyhow!("Unexpected response from server: {}", e))?
-        .text;
+    )?;
+    let retry_language = recheck
+        .then(|| remote_language_retry(first.language.as_deref(), &settings.spoken_languages))
+        .flatten();
+    let text = match retry_language {
+        None => first.text,
+        Some(retry_language) => {
+            info!(
+                "Transcription server detected '{}', not a spoken language; resending in '{}'",
+                first.language.as_deref().unwrap_or_default(),
+                retry_language
+            );
+            let remaining = timeout.saturating_sub(st.elapsed());
+            match attempt(audio_file, Some(retry_language.clone()), remaining) {
+                Ok(second) => second.text,
+                Err(e) => {
+                    warn!("Resend failed, keeping the first transcript: {}", e);
+                    first.text
+                }
+            }
+        }
+    };
 
     let output_language = if settings.translate_to_english {
         OutputLanguageEvidence::TranslatedToEnglish
@@ -1877,6 +1931,7 @@ struct RemoteRequest {
     model: String,
     language: Option<String>,
     prompt: String,
+    response_format: &'static str,
     api_key: String,
     timeout: Duration,
     connect_timeout: Duration,
@@ -1899,7 +1954,7 @@ fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, Strin
                         .mime_str(req.audio_file.mime)?,
                 )
                 .text("model", req.model)
-                .text("response_format", "json");
+                .text("response_format", req.response_format);
             if let Some(language) = req.language {
                 form = form.text("language", language);
             }
@@ -1964,6 +2019,7 @@ fn probe_remote_responsiveness(
         model: settings.remote_transcription_model.trim().to_string(),
         language: None,
         prompt: String::new(),
+        response_format: "json",
         api_key: settings.remote_transcription_api_key.trim().to_string(),
         timeout: busy_timeout,
         connect_timeout: REMOTE_PROBE_TIMEOUT.min(busy_timeout),
@@ -1978,6 +2034,7 @@ fn probe_remote_responsiveness(
     }
 }
 
+#[derive(Clone)]
 struct UploadFile {
     bytes: Vec<u8>,
     name: &'static str,
@@ -2734,6 +2791,31 @@ mod tests {
             assert!(encode_upload(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES], format).is_ok());
             assert!(encode_upload(&[], format).is_ok(), "{format:?} empty");
         }
+    }
+
+    #[test]
+    fn remote_language_retry_only_when_detected_outside_spoken_languages() {
+        let spoken = vec!["en".to_string(), "id".to_string()];
+        // MAI-Transcribe once answered a noisy English clip in Bengali script.
+        assert_eq!(
+            remote_language_retry(Some("bn"), &spoken),
+            Some("en".to_string())
+        );
+        assert_eq!(remote_language_retry(Some("en"), &spoken), None);
+        assert_eq!(remote_language_retry(Some("id"), &spoken), None);
+        assert_eq!(remote_language_retry(Some("en-US"), &spoken), None);
+        assert_eq!(remote_language_retry(Some("english"), &spoken), None);
+        assert_eq!(remote_language_retry(None, &spoken), None);
+        assert_eq!(remote_language_retry(Some("bn"), &[]), None);
+    }
+
+    #[test]
+    fn remote_response_language_is_optional() {
+        let plain: RemoteTranscriptionResponse = serde_json::from_str(r#"{"text":"hi"}"#).unwrap();
+        assert_eq!(plain.language, None);
+        let verbose: RemoteTranscriptionResponse =
+            serde_json::from_str(r#"{"text":"hi","language":"en","duration":1.0}"#).unwrap();
+        assert_eq!(verbose.language.as_deref(), Some("en"));
     }
 
     #[test]
