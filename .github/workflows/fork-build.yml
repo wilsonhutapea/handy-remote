@@ -4,15 +4,16 @@ name: "Fork Build"
 # since the fork is only used on Windows; macOS (.dmg) and Linux (.deb) are
 # commented out in the build matrix below.
 #
+# Builds skip full LTO by default: a much shorter compile for a little runtime
+# speed. Check "Full optimization" on a manual run for the slower, faster-running
+# build.
+#
 # Every run keeps them as run artifacts (30 days). A build of main whose
 # version (src-tauri/tauri.conf.json) has no release yet also publishes a
 # GitHub release v<version>-remote with the installers attached, so they stay
 # downloadable. To publish a fork fix on a version that already has a
 # release, run this workflow on main with "Publish a release" checked; that
 # creates v<version>-remote.2, .3, ...
-#
-# "Quick test build" skips the release and trades a little runtime speed for
-# a much shorter compile (no full LTO).
 on:
   workflow_dispatch:
     inputs:
@@ -21,8 +22,8 @@ on:
         required: false
         type: boolean
         default: false
-      quick:
-        description: "Quick test build: lighter optimization, never a release"
+      full:
+        description: "Full optimization: full LTO, about 3x the compile time"
         required: false
         type: boolean
         default: false
@@ -37,23 +38,7 @@ on:
       - ".github/workflows/fork-build.yml"
 
 jobs:
-  # windows-2025 is the image behind windows-latest; the different label gives
-  # this build its own Rust cache, since its compiler flags differ.
-  quick-build:
-    if: inputs.quick
-    permissions:
-      contents: write
-    uses: ./.github/workflows/build.yml
-    with:
-      platform: "windows-2025"
-      target: "x86_64-pc-windows-msvc"
-      build-args: "-- --config profile.release.lto=false --config profile.release.codegen-units=16"
-      sign-binaries: false
-      asset-prefix: "handy-fork"
-      upload-artifacts: true
-
   build:
-    if: ${{ !inputs.quick }}
     permissions:
       contents: write
     strategy:
@@ -62,7 +47,10 @@ jobs:
         # To build another OS, uncomment its entry; the release picks up its
         # installers by itself.
         include:
-          - platform: "windows-latest"
+          # windows-2025 is the image behind windows-latest; the two labels give
+          # the full and default builds separate Rust caches, since their
+          # compiler flags differ.
+          - platform: ${{ inputs.full && 'windows-latest' || 'windows-2025' }}
             args: ""
             target: "x86_64-pc-windows-msvc"
           # - platform: "macos-26" # Apple Silicon
@@ -78,7 +66,7 @@ jobs:
     with:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
-      build-args: ${{ matrix.args }}
+      build-args: ${{ format('{0}{1}', matrix.args, !inputs.full && ' -- --config profile.release.lto=false --config profile.release.codegen-units=16' || '') }}
       sign-binaries: false
       asset-prefix: "handy-fork"
       upload-artifacts: true
