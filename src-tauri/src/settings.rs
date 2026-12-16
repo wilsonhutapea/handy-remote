@@ -152,9 +152,50 @@ pub enum OverlayStyle {
 pub enum RemoteUploadFormat {
     #[default]
     Flac,
+    // Explicit: specta would generate `opus_96` while serde writes `opus96`.
+    #[serde(rename = "opus96")]
     Opus96,
+    #[serde(rename = "opus48")]
     Opus48,
+    #[serde(rename = "opus16")]
     Opus16,
+}
+
+/// Request format of the remote server.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteApi {
+    /// OpenAI-compatible `/audio/transcriptions` (Whisper servers, OpenRouter).
+    #[default]
+    OpenAi,
+    /// Azure Speech fast transcription with a MAI-Transcribe model.
+    AzureSpeech,
+}
+
+/// The server fields saved for a server type that isn't selected, so
+/// switching types doesn't make the user retype them.
+#[derive(Serialize, Deserialize, Debug, Clone, Type)]
+pub struct RemoteServerProfile {
+    pub url: String,
+    pub api_key: SecretString,
+    pub model: String,
+}
+
+impl RemoteServerProfile {
+    fn default_for(api: RemoteApi) -> Self {
+        match api {
+            RemoteApi::OpenAi => Self {
+                url: default_remote_transcription_url(),
+                api_key: SecretString::default(),
+                model: default_remote_transcription_model(),
+            },
+            RemoteApi::AzureSpeech => Self {
+                url: String::new(),
+                api_key: SecretString::default(),
+                model: "MAI-Transcribe-2.5".to_string(),
+            },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
@@ -619,17 +660,24 @@ pub struct AppSettings {
     /// holds the model in GPU memory.
     #[serde(default)]
     pub remote_transcription_enabled: bool,
-    /// Base URL of the OpenAI-compatible API, including the `/v1` part.
+    #[serde(default)]
+    pub remote_transcription_api: RemoteApi,
+    /// Base URL of the OpenAI-compatible API, including the `/v1` part, or
+    /// the Azure resource endpoint (`https://<name>.cognitiveservices.azure.com`).
     #[serde(default = "default_remote_transcription_url")]
     pub remote_transcription_url: String,
-    /// Optional API key, sent as `Authorization: Bearer <key>`. Empty sends
-    /// no header, which is what a local server without auth expects.
+    /// Optional API key, sent as `Authorization: Bearer <key>` (Azure:
+    /// `Ocp-Apim-Subscription-Key`). Empty sends no header, which is what a
+    /// local server without auth expects.
     #[serde(default)]
     pub remote_transcription_api_key: SecretString,
     /// The `model` field of the request. Local Whisper servers ignore it;
     /// hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
     #[serde(default = "default_remote_transcription_model")]
     pub remote_transcription_model: String,
+    /// URL, key and model of each server type other than the selected one.
+    #[serde(default)]
+    pub remote_transcription_profiles: HashMap<RemoteApi, RemoteServerProfile>,
     #[serde(default)]
     pub remote_transcription_upload_format: RemoteUploadFormat,
     /// When the remote server fails, load the local model and transcribe
@@ -1164,12 +1212,14 @@ pub fn get_default_settings() -> AppSettings {
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),
         remote_transcription_enabled: false,
+        remote_transcription_api: RemoteApi::default(),
         remote_transcription_url: default_remote_transcription_url(),
         remote_transcription_api_key: SecretString::default(),
         remote_transcription_model: default_remote_transcription_model(),
         remote_transcription_upload_format: RemoteUploadFormat::default(),
         remote_transcription_fallback: default_remote_transcription_fallback(),
         remote_transcription_busy_timeout_ms: default_remote_transcription_busy_timeout_ms(),
+        remote_transcription_profiles: HashMap::new(),
     }
 }
 
@@ -1184,6 +1234,26 @@ impl Default for AppSettings {
 pub const LANGUAGE_DETECTION_WINDOW_SECS: std::ops::RangeInclusive<u32> = 2..=30;
 
 impl AppSettings {
+    /// Select a server type: save the current URL, key and model under the
+    /// old type and load the ones saved for the new type.
+    pub fn switch_remote_api(&mut self, api: RemoteApi) {
+        if api == self.remote_transcription_api {
+            return;
+        }
+        let incoming = self
+            .remote_transcription_profiles
+            .remove(&api)
+            .unwrap_or_else(|| RemoteServerProfile::default_for(api));
+        let outgoing = RemoteServerProfile {
+            url: std::mem::replace(&mut self.remote_transcription_url, incoming.url),
+            api_key: std::mem::replace(&mut self.remote_transcription_api_key, incoming.api_key),
+            model: std::mem::replace(&mut self.remote_transcription_model, incoming.model),
+        };
+        self.remote_transcription_profiles
+            .insert(self.remote_transcription_api, outgoing);
+        self.remote_transcription_api = api;
+    }
+
     /// Samples (16 kHz) of speech the language detector hears.
     pub fn language_detection_window_samples(&self) -> usize {
         let (min, max) = LANGUAGE_DETECTION_WINDOW_SECS.into_inner();
@@ -1615,6 +1685,40 @@ pub fn get_recording_retention_period(app: &AppHandle) -> RecordingRetentionPeri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_server_type_keeps_each_types_fields() {
+        let mut s = get_default_settings();
+        s.remote_transcription_url = "https://openrouter.ai/api/v1".into();
+        s.remote_transcription_api_key = SecretString::new("or-key");
+        s.remote_transcription_model = "microsoft/mai-transcribe-2.5".into();
+
+        s.switch_remote_api(RemoteApi::AzureSpeech);
+        assert_eq!(s.remote_transcription_url, "");
+        assert_eq!(&*s.remote_transcription_api_key, "");
+        assert_eq!(s.remote_transcription_model, "MAI-Transcribe-2.5");
+        s.remote_transcription_url = "https://x.cognitiveservices.azure.com".into();
+        s.remote_transcription_api_key = SecretString::new("az-key");
+
+        s.switch_remote_api(RemoteApi::OpenAi);
+        assert_eq!(s.remote_transcription_url, "https://openrouter.ai/api/v1");
+        assert_eq!(&*s.remote_transcription_api_key, "or-key");
+        assert_eq!(s.remote_transcription_model, "microsoft/mai-transcribe-2.5");
+
+        s.switch_remote_api(RemoteApi::AzureSpeech);
+        assert_eq!(
+            s.remote_transcription_url,
+            "https://x.cognitiveservices.azure.com"
+        );
+        assert_eq!(&*s.remote_transcription_api_key, "az-key");
+
+        let json = serde_json::to_value(&s).unwrap();
+        let back: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            &*back.remote_transcription_profiles[&RemoteApi::OpenAi].api_key,
+            "or-key"
+        );
+    }
 
     #[test]
     fn stored_binding_returns_the_requested_binding() {

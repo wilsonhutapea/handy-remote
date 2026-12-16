@@ -909,18 +909,27 @@
         "label": "Use External Server",
         "description": "Send recordings to an OpenAI-compatible Whisper server instead of loading a local model. Saves GPU memory when that server already runs."
       },
+      "api": {
+        "title": "Server Type",
+        "description": "The request format the server understands. Azure Speech calls a MAI-Transcribe model on an Azure Speech or Foundry resource.",
+        "openAi": "OpenAI-compatible",
+        "azureSpeech": "Azure Speech (MAI-Transcribe)"
+      },
       "url": {
         "title": "Server URL",
-        "description": "Base URL of the API, including /v1. Handy posts to {URL}/audio/transcriptions."
+        "description": "Base URL of the API, including /v1. Handy posts to {URL}/audio/transcriptions.",
+        "descriptionAzure": "Endpoint of the Azure resource, for example https://<name>.cognitiveservices.azure.com. Shown under Keys and Endpoint in the Azure portal."
       },
       "apiKey": {
         "title": "API Key",
         "description": "Optional. Sent as a Bearer token in the Authorization header. Leave empty for a server without authentication.",
+        "descriptionAzure": "Key 1 or Key 2 of the Azure resource, sent in the Ocp-Apim-Subscription-Key header.",
         "placeholder": "Optional"
       },
       "model": {
         "title": "Model",
-        "description": "Sent as the model field of the request. Local Whisper servers ignore it; for OpenRouter use for example microsoft/mai-transcribe-2.5."
+        "description": "Sent as the model field of the request. Local Whisper servers ignore it; for OpenRouter use for example microsoft/mai-transcribe-2.5.",
+        "descriptionAzure": "MAI-Transcribe-2.5 or MAI-Transcribe-2."
       },
       "uploadFormat": {
         "title": "Upload Format",

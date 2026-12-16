@@ -415,6 +415,14 @@ async changeRemoteTranscriptionModelSetting(model: string) : Promise<Result<null
     else return { status: "error", error: e  as any };
 }
 },
+async changeRemoteTranscriptionApiSetting(api: RemoteApi) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_api_setting", { api }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeRemoteTranscriptionUploadFormatSetting(format: RemoteUploadFormat) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_remote_transcription_upload_format_setting", { format }) };
@@ -1086,8 +1094,6 @@ async updateRecordingRetentionPeriod(period: string) : Promise<Result<null, stri
 },
 /**
  * Checks if the Mac is a laptop by detecting battery presence
- * 
- * This uses pmset to check for battery information.
  * Returns true if a battery is detected (laptop), false otherwise (desktop)
  */
 async isLaptop() : Promise<Result<boolean, string>> {
@@ -1239,22 +1245,27 @@ overlay_style?: OverlayStyle;
  * loading a local model. Lets Handy share a Whisper server that already
  * holds the model in GPU memory.
  */
-remote_transcription_enabled?: boolean; 
+remote_transcription_enabled?: boolean; remote_transcription_api?: RemoteApi; 
 /**
- * Base URL of the OpenAI-compatible API, including the `/v1` part.
+ * Base URL of the OpenAI-compatible API, including the `/v1` part, or
+ * the Azure resource endpoint (`https://<name>.cognitiveservices.azure.com`).
  */
 remote_transcription_url?: string; 
 /**
- * Optional API key, sent as `Authorization: Bearer <key>`. Empty sends
- * no header, which is what a local server without auth expects.
+ * Optional API key, sent as `Authorization: Bearer <key>` (Azure:
+ * `Ocp-Apim-Subscription-Key`). Empty sends no header, which is what a
+ * local server without auth expects.
  */
-remote_transcription_api_key?: SecretString;
+remote_transcription_api_key?: SecretString; 
 /**
  * The `model` field of the request. Local Whisper servers ignore it;
  * hosted APIs route on it (e.g. `microsoft/mai-transcribe-2.5` on OpenRouter).
  */
-remote_transcription_model?: string;
-remote_transcription_upload_format?: RemoteUploadFormat;
+remote_transcription_model?: string; 
+/**
+ * URL, key and model of each server type other than the selected one.
+ */
+remote_transcription_profiles?: Partial<{ [key in RemoteApi]: RemoteServerProfile }>; remote_transcription_upload_format?: RemoteUploadFormat; 
 /**
  * When the remote server fails, load the local model and transcribe
  * with it instead of losing the recording.
@@ -1424,7 +1435,6 @@ sha256: string | null } } |
  * in a shared cache. Nothing to download.
  */
 "Local"
-export type RemoteUploadFormat = "flac" | "opus96" | "opus48" | "opus16"
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
 export type Notice = { code: NoticeCode; level: NoticeLevel; source: NoticeSource; 
 /**
@@ -1507,6 +1517,29 @@ export type RecordingPhase =
 "cancelled"
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
 export type RecordingStateEvent = { phase: RecordingPhase }
+/**
+ * Request format of the remote server.
+ */
+export type RemoteApi = 
+/**
+ * OpenAI-compatible `/audio/transcriptions` (Whisper servers, OpenRouter).
+ */
+"open_ai" | 
+/**
+ * Azure Speech fast transcription with a MAI-Transcribe model.
+ */
+"azure_speech"
+/**
+ * The server fields saved for a server type that isn't selected, so
+ * switching types doesn't make the user retype them.
+ */
+export type RemoteServerProfile = { url: string; api_key: SecretString; model: string }
+/**
+ * Audio format sent to the remote server. On 25 min of real dictation,
+ * MAI-Transcribe 2.5 changed 0.3% of words with FLAC (same as resending the
+ * WAV), 1.2% at Opus 96k, 2.0% at 48k and 5.1% at 16k.
+ */
+export type RemoteUploadFormat = "flac" | "opus96" | "opus48" | "opus16"
 /**
  * A retired ONNX model found on disk.
  */

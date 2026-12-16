@@ -17,7 +17,7 @@ use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
 use crate::settings::{
-    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, RemoteUploadFormat,
+    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, RemoteApi, RemoteUploadFormat,
     TranscribeAcceleratorSetting,
 };
 use anyhow::Result;
@@ -1808,40 +1808,127 @@ fn remote_language_retry(reported: Option<&str>, spoken: &[String]) -> Option<St
     (!speaks).then(|| first.clone())
 }
 
-/// Transcribe via an OpenAI-compatible server (`/audio/transcriptions`, or
-/// `/audio/translations` when translating to English). The local model is
-/// never loaded on this path.
+/// Azure Speech fast transcription API version that accepts MAI-Transcribe.
+const AZURE_SPEECH_API_VERSION: &str = "2025-10-15";
+
+/// The URL a recording is posted to.
+fn remote_endpoint(api: RemoteApi, base_url: &str, translate: bool) -> String {
+    match api {
+        RemoteApi::OpenAi => {
+            let endpoint = if translate {
+                "translations"
+            } else {
+                "transcriptions"
+            };
+            format!("{}/audio/{}", base_url, endpoint)
+        }
+        RemoteApi::AzureSpeech => format!(
+            "{}/speechtotext/transcriptions:transcribe?api-version={}",
+            base_url, AZURE_SPEECH_API_VERSION
+        ),
+    }
+}
+
+/// The `definition` part of an Azure fast transcription request.
+fn azure_definition(
+    model: &str,
+    language: Option<&str>,
+    custom_words: &[String],
+) -> serde_json::Value {
+    let mut definition = serde_json::json!({
+        "enhancedMode": { "enabled": true, "model": model },
+        // The default, Masked, would replace dictated words with asterisks.
+        "profanityFilterMode": "None",
+    });
+    if let Some(language) = language {
+        // MAI takes base codes (`zh`), not Handy's script variants (`zh-Hans`).
+        let locale = base_language_code(language).unwrap_or_else(|| language.to_string());
+        definition["locales"] = serde_json::json!([locale]);
+    }
+    if !custom_words.is_empty() {
+        definition["phraseList"] = serde_json::json!({ "phrases": custom_words });
+    }
+    definition
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzureTranscriptionResponse {
+    #[serde(default)]
+    combined_phrases: Vec<AzureCombinedPhrase>,
+    #[serde(default)]
+    phrases: Vec<AzurePhrase>,
+}
+
+#[derive(Deserialize)]
+struct AzureCombinedPhrase {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct AzurePhrase {
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+fn parse_remote_response(api: RemoteApi, body: &str) -> Result<RemoteTranscriptionResponse> {
+    let unexpected =
+        |e: serde_json::Error| anyhow::anyhow!("Unexpected response from server: {}", e);
+    match api {
+        RemoteApi::OpenAi => serde_json::from_str(body).map_err(unexpected),
+        RemoteApi::AzureSpeech => {
+            let response: AzureTranscriptionResponse =
+                serde_json::from_str(body).map_err(unexpected)?;
+            let text = response
+                .combined_phrases
+                .iter()
+                .map(|phrase| phrase.text.trim())
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let language = response
+                .phrases
+                .into_iter()
+                .find_map(|phrase| phrase.locale);
+            Ok(RemoteTranscriptionResponse { text, language })
+        }
+    }
+}
+
+/// Transcribe via the remote server: OpenAI-compatible (`/audio/transcriptions`,
+/// or `/audio/translations` when translating to English) or Azure Speech. The
+/// local model is never loaded on this path.
 fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -> Result<String> {
     let st = Instant::now();
     let base_url = settings.remote_transcription_url.trim_end_matches('/');
     if base_url.is_empty() {
         return Err(anyhow::anyhow!("No transcription server URL configured."));
     }
-    let endpoint = if settings.translate_to_english {
-        "translations"
-    } else {
-        "transcriptions"
-    };
-    let url = format!("{}/audio/{}", base_url, endpoint);
+    let api = settings.remote_transcription_api;
+    if api == RemoteApi::AzureSpeech && settings.translate_to_english {
+        return Err(anyhow::anyhow!(
+            "Azure Speech MAI-Transcribe can't translate to English."
+        ));
+    }
+    let url = remote_endpoint(api, base_url, settings.translate_to_english);
 
     let language = settings.selected_language.clone();
     let send_language = !settings.translate_to_english && language != "auto";
-    // Only verbose_json answers say which language the server detected.
+    // Only verbose_json answers say which language the server detected;
+    // Azure always does.
     let recheck = !settings.translate_to_english
         && language == "auto"
         && !settings.spoken_languages.is_empty();
-    // Whisper servers take custom words as the initial prompt, the same way
-    // the local whisper path does.
-    let prompt = settings.custom_words.join(", ");
     let api_key = settings.remote_transcription_api_key.trim().to_string();
     let audio_file = encode_upload(audio, settings.remote_transcription_upload_format)?;
     let attempt = |audio_file: UploadFile, language: Option<String>, timeout: Duration| {
         let (status, body) = send_remote_request(RemoteRequest {
+            api,
             url: url.clone(),
             audio_file,
             model: settings.remote_transcription_model.trim().to_string(),
             language,
-            prompt: prompt.clone(),
+            custom_words: settings.custom_words.clone(),
             response_format: if recheck { "verbose_json" } else { "json" },
             api_key: api_key.clone(),
             timeout,
@@ -1854,8 +1941,7 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
                 body.trim()
             ));
         }
-        serde_json::from_str::<RemoteTranscriptionResponse>(&body)
-            .map_err(|e| anyhow::anyhow!("Unexpected response from server: {}", e))
+        parse_remote_response(api, &body)
     };
 
     let first = attempt(
@@ -1926,50 +2012,73 @@ impl std::fmt::Display for RemoteTimedOut {
 impl std::error::Error for RemoteTimedOut {}
 
 struct RemoteRequest {
+    api: RemoteApi,
     url: String,
     audio_file: UploadFile,
     model: String,
     language: Option<String>,
-    prompt: String,
+    custom_words: Vec<String>,
+    /// OpenAI-compatible only.
     response_format: &'static str,
     api_key: String,
     timeout: Duration,
     connect_timeout: Duration,
 }
 
-/// POST an audio file to an OpenAI-compatible audio endpoint and return the
-/// status and body of the answer. Transport failures come back as
-/// [`RemoteUnreachable`] or [`RemoteTimedOut`] where they can be told apart.
+/// The multipart form of a request in the format of its API.
+fn remote_form(req: &RemoteRequest) -> Result<reqwest::multipart::Form> {
+    let audio = reqwest::multipart::Part::bytes(req.audio_file.bytes.clone())
+        .file_name(req.audio_file.name)
+        .mime_str(req.audio_file.mime)?;
+    Ok(match req.api {
+        RemoteApi::OpenAi => {
+            let mut form = reqwest::multipart::Form::new()
+                .part("file", audio)
+                .text("model", req.model.clone())
+                .text("response_format", req.response_format);
+            if let Some(language) = &req.language {
+                form = form.text("language", language.clone());
+            }
+            // Whisper servers take custom words as the initial prompt, the
+            // same way the local whisper path does.
+            if !req.custom_words.is_empty() {
+                form = form.text("prompt", req.custom_words.join(", "));
+            }
+            form
+        }
+        RemoteApi::AzureSpeech => reqwest::multipart::Form::new().part("audio", audio).text(
+            "definition",
+            azure_definition(&req.model, req.language.as_deref(), &req.custom_words).to_string(),
+        ),
+    })
+}
+
+/// POST an audio file to the remote server and return the status and body
+/// of the answer. Transport failures come back as [`RemoteUnreachable`] or
+/// [`RemoteTimedOut`] where they can be told apart.
 fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, String)> {
     // reqwest is async and transcribe() is called both from async tasks and
     // from plain threads; blocking on the runtime from inside one of its own
     // tasks panics, so the request runs on a thread of its own.
     thread::spawn(move || {
         tauri::async_runtime::block_on(async move {
-            let mut form = reqwest::multipart::Form::new()
-                .part(
-                    "file",
-                    reqwest::multipart::Part::bytes(req.audio_file.bytes)
-                        .file_name(req.audio_file.name)
-                        .mime_str(req.audio_file.mime)?,
-                )
-                .text("model", req.model)
-                .text("response_format", req.response_format);
-            if let Some(language) = req.language {
-                form = form.text("language", language);
-            }
-            if !req.prompt.is_empty() {
-                form = form.text("prompt", req.prompt);
-            }
-
+            let form = remote_form(&req)?;
             let mut request = reqwest::Client::builder()
+                // schannel (the default on Windows) makes Azure Speech answer 500
+                // to long uploads after the first connection in the process.
+                .use_rustls_tls()
                 .timeout(req.timeout)
                 .connect_timeout(req.connect_timeout)
                 .build()?
                 .post(&req.url)
                 .multipart(form);
             if !req.api_key.is_empty() {
-                request = request.bearer_auth(&req.api_key);
+                request = match req.api {
+                    RemoteApi::OpenAi => request.bearer_auth(&req.api_key),
+                    RemoteApi::AzureSpeech => {
+                        request.header("Ocp-Apim-Subscription-Key", &req.api_key)
+                    }
+                };
             }
             let url = req.url;
             let classify = move |e: reqwest::Error| {
@@ -2013,12 +2122,14 @@ fn probe_remote_responsiveness(
     ) else {
         return RemoteServerState::Offline;
     };
+    let api = settings.remote_transcription_api;
     let result = send_remote_request(RemoteRequest {
-        url: format!("{}/audio/transcriptions", base_url),
+        api,
+        url: remote_endpoint(api, base_url, false),
         audio_file,
         model: settings.remote_transcription_model.trim().to_string(),
         language: None,
-        prompt: String::new(),
+        custom_words: Vec::new(),
         response_format: "json",
         api_key: settings.remote_transcription_api_key.trim().to_string(),
         timeout: busy_timeout,
@@ -2791,6 +2902,58 @@ mod tests {
             assert!(encode_upload(&[0.0; REMOTE_PROBE_AUDIO_SAMPLES], format).is_ok());
             assert!(encode_upload(&[], format).is_ok(), "{format:?} empty");
         }
+    }
+
+    #[test]
+    fn remote_endpoint_per_api() {
+        assert_eq!(
+            remote_endpoint(RemoteApi::OpenAi, "https://openrouter.ai/api/v1", false),
+            "https://openrouter.ai/api/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            remote_endpoint(RemoteApi::OpenAi, "http://h/v1", true),
+            "http://h/v1/audio/translations"
+        );
+        assert_eq!(
+            remote_endpoint(
+                RemoteApi::AzureSpeech,
+                "https://x.cognitiveservices.azure.com",
+                false
+            ),
+            "https://x.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
+        );
+    }
+
+    #[test]
+    fn azure_definition_sends_base_locale_phrases_and_no_masking() {
+        let words = vec!["Kyber".to_string()];
+        let def = azure_definition("MAI-Transcribe-2.5", Some("zh-Hans"), &words);
+        assert_eq!(def["enhancedMode"]["model"], "MAI-Transcribe-2.5");
+        assert_eq!(def["enhancedMode"]["enabled"], true);
+        assert_eq!(def["profanityFilterMode"], "None");
+        assert_eq!(def["locales"], serde_json::json!(["zh"]));
+        assert_eq!(def["phraseList"]["phrases"], serde_json::json!(["Kyber"]));
+
+        let auto = azure_definition("MAI-Transcribe-2.5", None, &[]);
+        assert!(auto.get("locales").is_none());
+        assert!(auto.get("phraseList").is_none());
+    }
+
+    #[test]
+    fn azure_response_joins_text_and_reads_locale() {
+        let body = r#"{"durationMilliseconds":17000,
+            "combinedPhrases":[{"text":" Hello there. "},{"text":"Second."}],
+            "phrases":[{"offsetMilliseconds":0,"durationMilliseconds":900,
+                        "text":"Hello there.","locale":"en","confidence":0}]}"#;
+        let r = parse_remote_response(RemoteApi::AzureSpeech, body).unwrap();
+        assert_eq!(r.text, "Hello there. Second.");
+        assert_eq!(r.language.as_deref(), Some("en"));
+
+        let silence =
+            r#"{"durationMilliseconds":500,"combinedPhrases":[{"text":""}],"phrases":[]}"#;
+        let r = parse_remote_response(RemoteApi::AzureSpeech, silence).unwrap();
+        assert_eq!(r.text, "");
+        assert_eq!(r.language, None);
     }
 
     #[test]

@@ -226,10 +226,12 @@ strip = true
 panic = "unwind"
 
 # Fork addition: the external transcription server upload needs reqwest's
-# multipart feature. It is enabled here, at the end of the file, away from the
-# dependency tables that upstream edits every release, so merging upstream
-# doesn't conflict on the reqwest line. cfg(all()) is always true, and Cargo
+# multipart feature, and rustls with the OS root store because Windows
+# schannel uploads of long clips get HTTP 500 from Azure Speech after the
+# first connection in the process. They are enabled here, at the end of the
+# file, away from the dependency tables that upstream edits every release, so
+# merging upstream doesn't conflict on the reqwest line. cfg(all()) is always true, and Cargo
 # merges this entry's features into the reqwest dependency above. Keep its
 # version in step with that one.
 [target.'cfg(all())'.dependencies]
-reqwest = { version = "0.12", features = ["multipart"] }
+reqwest = { version = "0.12", features = ["multipart", "rustls-tls-native-roots"] }

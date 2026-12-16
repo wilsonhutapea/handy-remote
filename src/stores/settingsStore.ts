@@ -10,6 +10,7 @@ import type {
   ShortcutActivation,
   VadBackend,
   LanguageDetectionMode,
+  RemoteApi,
   RemoteUploadFormat,
 } from "@/bindings";
 import { commands } from "@/bindings";
@@ -173,6 +174,8 @@ const settingUpdaters: {
     commands.changeAppendTrailingSpaceSetting(value as boolean),
   remote_transcription_enabled: (value) =>
     commands.changeRemoteTranscriptionEnabledSetting(value as boolean),
+  remote_transcription_api: (value) =>
+    commands.changeRemoteTranscriptionApiSetting(value as RemoteApi),
   remote_transcription_url: (value) =>
     commands.changeRemoteTranscriptionUrlSetting(value as string),
   remote_transcription_api_key: (value) =>

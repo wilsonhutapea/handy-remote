@@ -6,7 +6,7 @@ import { Input } from "../ui/Input";
 import { Slider } from "../ui/Slider";
 import { Dropdown } from "../ui/Dropdown";
 import { useSettings } from "../../hooks/useSettings";
-import type { RemoteUploadFormat } from "@/bindings";
+import type { RemoteApi, RemoteUploadFormat } from "@/bindings";
 
 interface RemoteTranscriptionProps {
   descriptionMode?: "inline" | "tooltip";
@@ -16,9 +16,12 @@ interface RemoteTranscriptionProps {
 export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
   React.memo(({ descriptionMode = "tooltip", grouped = false }) => {
     const { t } = useTranslation();
-    const { getSetting, updateSetting, isUpdating } = useSettings();
+    const { getSetting, updateSetting, isUpdating, refreshSettings } =
+      useSettings();
 
     const enabled = getSetting("remote_transcription_enabled") ?? false;
+    const api = getSetting("remote_transcription_api") ?? "open_ai";
+    const azure = api === "azure_speech";
     const url = getSetting("remote_transcription_url") ?? "";
     const apiKey = getSetting("remote_transcription_api_key") ?? "";
     const model = getSetting("remote_transcription_model") ?? "whisper-1";
@@ -58,8 +61,43 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
         />
         {enabled && (
           <SettingContainer
+            title={t("settings.remoteTranscription.api.title")}
+            description={t("settings.remoteTranscription.api.description")}
+            descriptionMode={descriptionMode}
+            grouped={grouped}
+          >
+            <Dropdown
+              options={[
+                {
+                  value: "open_ai",
+                  label: t("settings.remoteTranscription.api.openAi"),
+                },
+                {
+                  value: "azure_speech",
+                  label: t("settings.remoteTranscription.api.azureSpeech"),
+                },
+              ]}
+              selectedValue={api}
+              onSelect={async (value) => {
+                await updateSetting(
+                  "remote_transcription_api",
+                  value as RemoteApi,
+                );
+                // The backend swapped in the URL, key and model saved for this type.
+                await refreshSettings();
+              }}
+              disabled={isUpdating("remote_transcription_api")}
+            />
+          </SettingContainer>
+        )}
+        {enabled && (
+          <SettingContainer
             title={t("settings.remoteTranscription.url.title")}
-            description={t("settings.remoteTranscription.url.description")}
+            description={t(
+              azure
+                ? "settings.remoteTranscription.url.descriptionAzure"
+                : "settings.remoteTranscription.url.description",
+            )}
             descriptionMode={descriptionMode}
             grouped={grouped}
           >
@@ -72,7 +110,11 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
                   updateSetting("remote_transcription_url", localUrl.trim());
                 }
               }}
-              placeholder="http://127.0.0.1:8000/v1"
+              placeholder={
+                azure
+                  ? "https://<name>.cognitiveservices.azure.com"
+                  : "http://127.0.0.1:8000/v1"
+              }
               variant="compact"
               disabled={isUpdating("remote_transcription_url")}
               className="flex-1 min-w-[280px]"
@@ -82,7 +124,11 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
         {enabled && (
           <SettingContainer
             title={t("settings.remoteTranscription.apiKey.title")}
-            description={t("settings.remoteTranscription.apiKey.description")}
+            description={t(
+              azure
+                ? "settings.remoteTranscription.apiKey.descriptionAzure"
+                : "settings.remoteTranscription.apiKey.description",
+            )}
             descriptionMode={descriptionMode}
             grouped={grouped}
           >
@@ -98,7 +144,11 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
                   );
                 }
               }}
-              placeholder={t("settings.remoteTranscription.apiKey.placeholder")}
+              placeholder={
+                azure
+                  ? undefined
+                  : t("settings.remoteTranscription.apiKey.placeholder")
+              }
               autoComplete="off"
               variant="compact"
               disabled={isUpdating("remote_transcription_api_key")}
@@ -109,7 +159,11 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
         {enabled && (
           <SettingContainer
             title={t("settings.remoteTranscription.model.title")}
-            description={t("settings.remoteTranscription.model.description")}
+            description={t(
+              azure
+                ? "settings.remoteTranscription.model.descriptionAzure"
+                : "settings.remoteTranscription.model.description",
+            )}
             descriptionMode={descriptionMode}
             grouped={grouped}
           >
@@ -125,7 +179,7 @@ export const RemoteTranscription: React.FC<RemoteTranscriptionProps> =
                   );
                 }
               }}
-              placeholder="whisper-1"
+              placeholder={azure ? "MAI-Transcribe-2.5" : "whisper-1"}
               variant="compact"
               disabled={isUpdating("remote_transcription_model")}
               className="flex-1 min-w-[280px]"
