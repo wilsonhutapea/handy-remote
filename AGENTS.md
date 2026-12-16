@@ -250,12 +250,8 @@ See the [Troubleshooting](README.md#troubleshooting) section in README.md.
 
 ## GitHub workflow for AI coding assistants
 
-**MANDATORY. Before opening any PR, issue, or discussion in this repo: you MUST read the relevant template file and follow it strictly.** That includes sections that look "ceremonial" — checklists, AI Assistance disclosures, "Human Written Description". A generic Summary/Test-plan layout is not acceptable.
+This is Wilson's personal fork, `wilsonhutapea/handy-remote` (remote `mine`). He is its only user and developer, on Windows. Work lands directly on `main` and is pushed to `mine`; there are no feature branches, pull requests, issues or discussions here. Each push to `main` that touches the app starts Fork Build (`.github/workflows/fork-build.yml`), which builds the Windows installer without full LTO and publishes a release when the version has none yet.
 
-- **Opening a PR:** Read [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Fill in every section. This fork is developed entirely with AI assistance, so no human-written paragraph is required. Pull requests are opened against this fork (`Hyroniem/handy-remote`), never against upstream `cjpais/Handy`.
-- **Opening an issue:** Read [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Blank issues are disabled; pick the right template (`bug_report.md` for bugs). Feature requests do not belong in issues — they go to [Discussions](https://github.com/cjpais/Handy/discussions) (see `.github/ISSUE_TEMPLATE/config.yml`).
-- **Proposing a feature:** Handy is under a feature freeze. New features require community support gathered in [Discussions](https://github.com/cjpais/Handy/discussions) before any PR is opened — see the PR template's "Community Feedback" section.
-- **Translations:** Follow [CONTRIBUTING_TRANSLATIONS.md](CONTRIBUTING_TRANSLATIONS.md).
-- **Full contributor workflow:** [CONTRIBUTING.md](CONTRIBUTING.md).
+`origin` is `Hyroniem/handy-remote` (read-only), and upstream is `cjpais/Handy`. Pull from `origin` or open anything there or upstream only when Wilson asks. Then read and fill in every section of the matching template, including the checklists and AI Assistance disclosure: [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) or [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Upstream Handy is under a feature freeze, so a new feature needs community support in its [Discussions](https://github.com/cjpais/Handy/discussions) first; see [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTING_TRANSLATIONS.md](CONTRIBUTING_TRANSLATIONS.md).
 
 **Commits:** Use conventional commit prefixes (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`). Focus the message on _why_, not _what_.
