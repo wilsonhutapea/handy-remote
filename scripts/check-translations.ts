@@ -138,7 +138,8 @@ function validateTranslations(): void {
       extra,
     };
 
-    if (missing.length > 0 || extra.length > 0) {
+    // This fork adds new text in English only; i18next and the tray fall back to it.
+    if (extra.length > 0) {
       hasErrors = true;
     }
   }
@@ -212,7 +213,7 @@ function validateTranslations(): void {
   } else {
     console.log(
       colorize(
-        `\n✓ All ${totalCount} languages have complete translations!`,
+        `\n✓ No stale keys; ${validCount}/${totalCount} languages complete, the rest fall back to English`,
         "green",
       ),
     );

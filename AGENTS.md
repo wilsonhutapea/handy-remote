@@ -140,7 +140,7 @@ The app enforces single instance behavior — launching when already running bri
 **Adding a new error:**
 
 1. Add a `NoticeCode` in `src-tauri/src/notices.rs`, with its level in `NoticeCode::level` and its title in `NoticeCode::tray_title`. **Error** means nothing came out, or Handy can't do its job. **Warning** means the user got a result, but not the one they set up.
-2. Add the title as `errors.<name>Title` in `src/i18n/locales/en/translation.json`, in Title Case and using the app's terms, then add the key to the other locales (`bun run check:translations` fails otherwise). The `Title` suffix is what makes `build.rs` give the tray `strings.<name>_title`. A dictation title has to fit the overlay pill, at most 215px of 12px text.
+2. Add the title as `errors.<name>Title` in `src/i18n/locales/en/translation.json`, in Title Case and using the app's terms (English only; see [i18n](#internationalization-i18n)). The `Title` suffix is what makes `build.rs` give the tray `strings.<name>_title`. A dictation title has to fit the overlay pill, at most 215px of 12px text.
 3. Map the code to its title and optional explanation in `NOTICE_DISPLAY` in `src/lib/notices.ts`. TypeScript won't compile until you do.
 4. Call `notices::raise` where the failure happens, and regenerate `bindings.ts` by running the app in debug:
 
@@ -165,7 +165,7 @@ All user-facing strings must use i18next translations. ESLint enforces this (no 
 
 **Adding new text:**
 
-1. Add key to `src/i18n/locales/en/translation.json`
+1. Add key to `src/i18n/locales/en/translation.json` only. This fork doesn't copy new keys into other locales: i18next and the tray (`build.rs`) fall back to English, and fork-only keys in upstream's locale files cause merge conflicts. `bun run check:translations` lists missing keys but fails only on stale ones.
 2. Use in component: `const { t } = useTranslation(); t('key.path')`
 
 **File structure:**
