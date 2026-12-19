@@ -1949,7 +1949,10 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
         && language == "auto"
         && !settings.spoken_languages.is_empty();
     let api_key = settings.remote_transcription_api_key.trim().to_string();
+    let encode_start = Instant::now();
     let audio_file = encode_upload(audio, settings.remote_transcription_upload_format)?;
+    let encode_time = encode_start.elapsed();
+    let upload_bytes = audio_file.bytes.len();
     let attempt = |audio_file: UploadFile, language: Option<String>, timeout: Duration| {
         let (status, body) = send_remote_request(RemoteRequest {
             api,
@@ -1973,11 +1976,14 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
         parse_remote_response(api, &body)
     };
 
+    let request_start = Instant::now();
     let first = attempt(
         audio_file.clone(),
         send_language.then(|| language.clone()),
         timeout,
     )?;
+    let request_time = request_start.elapsed();
+    let resend_start = Instant::now();
     let retry_language = recheck
         .then(|| remote_language_retry(first.language.as_deref(), &settings.spoken_languages))
         .flatten();
@@ -1999,6 +2005,7 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
             }
         }
     };
+    let resend_time = resend_start.elapsed();
 
     let output_language = if settings.translate_to_english {
         OutputLanguageEvidence::TranslatedToEnglish
@@ -2007,16 +2014,25 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
     } else {
         OutputLanguageEvidence::Unknown
     };
+    let post_process_start = Instant::now();
     let result = post_process_transcription_text(text, settings, true, &output_language, &[]);
+    let post_process_time = post_process_start.elapsed();
 
     let elapsed_secs = st.elapsed().as_secs_f64();
     let audio_secs = audio.len() as f64 / 16_000.0;
     info!(
-        "Remote transcription via {} completed in {:.2}s for {:.2}s of audio ({:.2}x real-time)",
+        "Remote transcription via {} completed in {:.2}s for {:.2}s of audio ({:.2}x real-time): \
+         encode {}ms ({} KB {:?}), request {}ms, resend {}ms, post-process {}ms",
         url,
         elapsed_secs,
         audio_secs,
-        real_time_factor(audio_secs, elapsed_secs)
+        real_time_factor(audio_secs, elapsed_secs),
+        encode_time.as_millis(),
+        upload_bytes / 1000,
+        settings.remote_transcription_upload_format,
+        request_time.as_millis(),
+        resend_time.as_millis(),
+        post_process_time.as_millis()
     );
     if !result.is_empty() {
         info!(
@@ -2237,6 +2253,9 @@ fn encode_ogg_opus(samples: &[f32], bitrate: u32) -> Result<Vec<u8>> {
     const SERIAL: u32 = 1;
     // Ogg Opus granule positions count 48 kHz samples whatever the input rate.
     const GRANULE_PER_SAMPLE: u64 = 3;
+    // MAI-Transcribe rejects packets split across pages. A max-size Opus packet
+    // (1275 bytes) needs 6 of a page's 255 lacing slots, so 40 always fit.
+    const PACKETS_PER_PAGE: usize = 40;
     let opus_err = |e: opusic_c::ErrorCode| anyhow::anyhow!("Opus encoder error: {:?}", e);
 
     let mut encoder =
@@ -2283,6 +2302,8 @@ fn encode_ogg_opus(samples: &[f32], bitrate: u32) -> Result<Vec<u8>> {
             .map_err(opus_err)?;
         let info = if i + 1 == frames {
             PacketWriteEndInfo::EndStream
+        } else if (i + 1) % PACKETS_PER_PAGE == 0 {
+            PacketWriteEndInfo::EndPage
         } else {
             PacketWriteEndInfo::NormalPacket
         };
@@ -2900,6 +2921,51 @@ mod tests {
                 (0.7..1.3).contains(&ratio),
                 "{format:?} level ratio {ratio}"
             );
+        }
+    }
+
+    /// MAI-Transcribe rejected a 17.7 s Opus 96 upload as malformed when
+    /// packets were split across Ogg pages.
+    #[test]
+    fn remote_opus_pages_never_split_a_packet() {
+        // 60 s of noise whose loudness changes every 20 ms frame: packets of
+        // mixed sizes around 255 bytes, so some straddle a page's last slot.
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut samples = Vec::with_capacity(960_000);
+        for _ in 0..3000 {
+            let gain = next();
+            for _ in 0..320 {
+                samples.push(gain * (next() - 0.5));
+            }
+        }
+        for format in [
+            RemoteUploadFormat::Opus16,
+            RemoteUploadFormat::Opus48,
+            RemoteUploadFormat::Opus96,
+        ] {
+            let bytes = encode_upload(&samples, format).unwrap().bytes;
+            let mut i = 0;
+            while i < bytes.len() {
+                assert_eq!(&bytes[i..i + 4], b"OggS", "{format:?} page at {i}");
+                let header_type = bytes[i + 5];
+                let segments = bytes[i + 26] as usize;
+                let lacing = &bytes[i + 27..i + 27 + segments];
+                assert_eq!(
+                    header_type & 1,
+                    0,
+                    "{format:?} page at {i} continues a packet"
+                );
+                assert_ne!(
+                    lacing.last(),
+                    Some(&255),
+                    "{format:?} page at {i} splits a packet"
+                );
+                i += 27 + segments + lacing.iter().map(|&l| l as usize).sum::<usize>();
+            }
         }
     }
 

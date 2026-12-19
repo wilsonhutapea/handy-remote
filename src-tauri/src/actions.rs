@@ -16,7 +16,7 @@ use crate::utils::{
     self, show_processing_overlay, show_recording_overlay, show_transcribing_overlay,
 };
 use crate::TranscriptionCoordinator;
-use log::{debug, error, warn};
+use log::{debug, error, info, warn};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -943,13 +943,14 @@ impl ShortcutAction for TranscribeAction {
                                             ah_clone.clone(),
                                         ) {
                                             Ok(utils::PasteOutcome::Pasted) => {
-                                                debug!(
-                                                    "Text pasted successfully in {:?}",
-                                                    paste_time.elapsed()
+                                                let latency_ms =
+                                                    stop_time.elapsed().as_millis() as i64;
+                                                info!(
+                                                    "Text pasted successfully in {}ms; {}ms after the dictation key",
+                                                    paste_time.elapsed().as_millis(),
+                                                    latency_ms
                                                 );
                                                 if let Some(id) = history_id {
-                                                    let latency_ms =
-                                                        stop_time.elapsed().as_millis() as i64;
                                                     if let Err(e) =
                                                         hm_for_paste.set_latency(id, latency_ms)
                                                     {
