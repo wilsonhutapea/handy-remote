@@ -250,7 +250,7 @@ See the [Troubleshooting](README.md#troubleshooting) section in README.md.
 
 ## GitHub workflow for AI coding assistants
 
-This is Wilson's personal fork, `wilsonhutapea/handy-remote` (remote `mine`). He is its only user and developer, on Windows. Work lands directly on `main` and is pushed to `mine`; there are no feature branches, pull requests, issues or discussions here. Each push to `main` that touches the app starts Fork Build (`.github/workflows/fork-build.yml`), which builds the Windows installer without full LTO and publishes a release when the version has none yet.
+This is Wilson's personal fork, `wilsonhutapea/handy-remote` (remote `mine`). He is its only user and developer, on Windows. Work lands directly on `main` and is pushed to `mine`; there are no feature branches, pull requests or discussions here. Future work is tracked as issues on the fork. Each push to `main` that touches the app starts Fork Build (`.github/workflows/fork-build.yml`), which builds the Windows installer without full LTO and publishes a release when the version has none yet.
 
 `origin` is `Hyroniem/handy-remote` (read-only), and upstream is `cjpais/Handy`. Pull from `origin` or open anything there or upstream only when Wilson asks. Then read and fill in every section of the matching template, including the checklists and AI Assistance disclosure: [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) or [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Upstream Handy is under a feature freeze, so a new feature needs community support in its [Discussions](https://github.com/cjpais/Handy/discussions) first; see [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTING_TRANSLATIONS.md](CONTRIBUTING_TRANSLATIONS.md).
 
