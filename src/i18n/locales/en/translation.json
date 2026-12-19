@@ -720,7 +720,20 @@
       "showMore": "Show more",
       "showLess": "Show less",
       "dropTitle": "Drop to transcribe",
-      "dropDescription": "It'll show up in History."
+      "dropDescription": "It'll show up in History.",
+      "issue": {
+        "flag": "Flag a problem",
+        "edit": "Edit flag",
+        "failed": "Failed",
+        "inaccurate": "Inaccurate",
+        "notePlaceholder": "What went wrong? (optional)",
+        "expectedLabel": "What you actually said",
+        "expectedSummary": "Should say: {{text}}",
+        "save": "Save",
+        "cancel": "Cancel",
+        "remove": "Remove Flag",
+        "saveError": "Couldn't save the flag. Please try again."
+      }
     },
     "debug": {
       "title": "Debug",

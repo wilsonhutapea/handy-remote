@@ -1,5 +1,5 @@
 use crate::managers::{
-    history::{HistoryEntry, HistoryManager, PaginatedHistory},
+    history::{HistoryEntry, HistoryIssue, HistoryManager, PaginatedHistory},
     transcription_jobs::TranscriptionJobManager,
 };
 use std::path::PathBuf;
@@ -30,6 +30,22 @@ pub async fn toggle_history_entry_saved(
     history_manager
         .toggle_saved_status(id)
         .await
+        .map_err(|e| e.to_string())
+}
+
+/// Flags the entry as failed or inaccurate with the user's notes, or clears
+/// the flag when `issue` is `None`. Flagged entries survive retention.
+#[tauri::command]
+#[specta::specta]
+pub fn set_history_entry_issue(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    id: i64,
+    issue: Option<HistoryIssue>,
+    note: Option<String>,
+    expected_text: Option<String>,
+) -> Result<HistoryEntry, String> {
+    history_manager
+        .set_issue(id, issue, note, expected_text)
         .map_err(|e| e.to_string())
 }
 

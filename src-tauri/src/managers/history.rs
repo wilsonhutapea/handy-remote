@@ -44,12 +44,45 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
     ("engine_host", "TEXT"),
     ("engine_model", "TEXT"),
     ("latency_ms", "INTEGER"),
+    ("issue", "TEXT"),
+    ("issue_note", "TEXT"),
+    ("expected_text", "TEXT"),
 ];
 
 /// Every column a [`HistoryEntry`] is read from.
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
     post_processed_text, post_process_prompt, post_process_requested, source_name, language, \
-    language_source, engine_host, engine_model, latency_ms";
+    language_source, engine_host, engine_model, latency_ms, issue, issue_note, expected_text";
+
+/// What the user marked wrong with a transcription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryIssue {
+    /// No text came out, or the user had to transcribe it again.
+    Failed,
+    /// Text came out, but not what was said.
+    Inaccurate,
+}
+
+impl HistoryIssue {
+    /// How it is stored in history.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Inaccurate => "inaccurate",
+        }
+    }
+
+    /// Reads [`as_str`](Self::as_str); `None` for anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Failed, Self::Inaccurate]
+            .into_iter()
+            .find(|issue| issue.as_str() == value)
+    }
+}
+
+/// Retention never deletes an entry the user saved or flagged, nor a file.
+const KEPT_BY_RETENTION: &str = "saved = 1 OR source_name IS NOT NULL OR issue IS NOT NULL";
 
 /// What transcribed a dictation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +138,12 @@ pub struct HistoryEntry {
     /// Milliseconds from releasing the dictation key to the paste finishing;
     /// `None` unless the original dictation's paste succeeded.
     pub latency_ms: Option<i64>,
+    /// What the user marked wrong with it; `None` when unflagged.
+    pub issue: Option<HistoryIssue>,
+    /// The user's note on the issue.
+    pub issue_note: Option<String>,
+    /// What the user says was actually spoken.
+    pub expected_text: Option<String>,
 }
 
 pub struct HistoryManager {
@@ -299,6 +338,12 @@ impl HistoryManager {
             engine_host: row.get("engine_host")?,
             engine_model: row.get("engine_model")?,
             latency_ms: row.get("latency_ms")?,
+            issue: row
+                .get::<_, Option<String>>("issue")?
+                .as_deref()
+                .and_then(HistoryIssue::parse),
+            issue_note: row.get("issue_note")?,
+            expected_text: row.get("expected_text")?,
         })
     }
 
@@ -339,6 +384,9 @@ impl HistoryManager {
             engine_host,
             engine_model,
             latency_ms: None,
+            issue: None,
+            issue_note: None,
+            expected_text: None,
         })?;
 
         self.cleanup_old_entries()?;
@@ -366,6 +414,9 @@ impl HistoryManager {
             engine_host: None,
             engine_model: None,
             latency_ms: None,
+            issue: None,
+            issue_note: None,
+            expected_text: None,
         })
     }
 
@@ -464,6 +515,47 @@ impl HistoryManager {
         self.announce_updated(&conn, id)
     }
 
+    /// Flag entry `id` with `issue` and the user's notes, or clear the flag
+    /// with `None`. Blank notes are stored as `NULL`.
+    pub fn set_issue(
+        &self,
+        id: i64,
+        issue: Option<HistoryIssue>,
+        note: Option<String>,
+        expected_text: Option<String>,
+    ) -> Result<HistoryEntry> {
+        let conn = self.get_connection()?;
+        Self::set_issue_with_conn(&conn, id, issue, note, expected_text)?;
+        debug!("Set issue {:?} on history entry {}", issue, id);
+        self.announce_updated(&conn, id)
+    }
+
+    fn set_issue_with_conn(
+        conn: &Connection,
+        id: i64,
+        issue: Option<HistoryIssue>,
+        note: Option<String>,
+        expected_text: Option<String>,
+    ) -> Result<()> {
+        let non_blank = |text: Option<String>| {
+            text.map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty() && issue.is_some())
+        };
+        let updated = conn.execute(
+            "UPDATE transcription_history SET issue = ?1, issue_note = ?2, expected_text = ?3 WHERE id = ?4",
+            params![
+                issue.map(HistoryIssue::as_str),
+                non_blank(note),
+                non_blank(expected_text),
+                id
+            ],
+        )?;
+        if updated == 0 {
+            return Err(anyhow!("History entry {} not found", id));
+        }
+        Ok(())
+    }
+
     /// Record how long a dictation took from key release to paste.
     pub fn set_latency(&self, id: i64, latency_ms: i64) -> Result<HistoryEntry> {
         let conn = self.get_connection()?;
@@ -549,11 +641,11 @@ impl HistoryManager {
     fn cleanup_by_count(&self, limit: usize) -> Result<()> {
         let conn = self.get_connection()?;
 
-        // Unsaved dictations, newest first. Transcribed files are only ever
-        // deleted explicitly, and don't count toward the limit.
-        let mut stmt = conn.prepare(
-            "SELECT id, file_name FROM transcription_history WHERE saved = 0 AND source_name IS NULL ORDER BY timestamp DESC"
-        )?;
+        // Entries retention may delete, newest first. The kept ones don't
+        // count toward the limit.
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, file_name FROM transcription_history WHERE NOT ({KEPT_BY_RETENTION}) ORDER BY timestamp DESC"
+        ))?;
 
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, i64>("id")?, row.get::<_, String>("file_name")?))
@@ -591,11 +683,9 @@ impl HistoryManager {
             _ => unreachable!("Should not reach here"),
         };
 
-        // Unsaved dictations older than the cutoff; transcribed files are only
-        // ever deleted explicitly.
-        let mut stmt = conn.prepare(
-            "SELECT id, file_name FROM transcription_history WHERE saved = 0 AND source_name IS NULL AND timestamp < ?1",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, file_name FROM transcription_history WHERE NOT ({KEPT_BY_RETENTION}) AND timestamp < ?1"
+        ))?;
 
         let rows = stmt.query_map(params![cutoff_timestamp], |row| {
             Ok((row.get::<_, i64>("id")?, row.get::<_, String>("file_name")?))
@@ -817,7 +907,10 @@ mod tests {
                 language_source TEXT,
                 engine_host TEXT,
                 engine_model TEXT,
-                latency_ms INTEGER
+                latency_ms INTEGER,
+                issue TEXT,
+                issue_note TEXT,
+                expected_text TEXT
             );",
         )
         .expect("create transcription_history table");
@@ -982,5 +1075,90 @@ mod tests {
             .expect("completed entry exists");
 
         assert_eq!(entry.transcription_text, "dictated");
+    }
+
+    fn latest(conn: &Connection) -> HistoryEntry {
+        HistoryManager::get_latest_entry_with_conn(conn)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn flags_an_entry_and_clears_the_flag() {
+        let conn = setup_conn();
+        insert_entry(&conn, 100, "the hearst exponent", None);
+        let id = latest(&conn).id;
+
+        HistoryManager::set_issue_with_conn(
+            &conn,
+            id,
+            Some(HistoryIssue::Inaccurate),
+            Some("  misheard Hurst  ".into()),
+            Some("the Hurst exponent".into()),
+        )
+        .unwrap();
+        let entry = latest(&conn);
+        assert_eq!(entry.issue, Some(HistoryIssue::Inaccurate));
+        assert_eq!(entry.issue_note.as_deref(), Some("misheard Hurst"));
+        assert_eq!(entry.expected_text.as_deref(), Some("the Hurst exponent"));
+
+        // Clearing the flag drops its notes too.
+        HistoryManager::set_issue_with_conn(&conn, id, None, Some("stale".into()), None).unwrap();
+        let entry = latest(&conn);
+        assert_eq!(entry.issue, None);
+        assert_eq!(entry.issue_note, None);
+        assert_eq!(entry.expected_text, None);
+    }
+
+    #[test]
+    fn a_blank_note_is_stored_as_none() {
+        let conn = setup_conn();
+        insert_entry(&conn, 100, "", None);
+        let id = latest(&conn).id;
+        HistoryManager::set_issue_with_conn(
+            &conn,
+            id,
+            Some(HistoryIssue::Failed),
+            Some("   ".into()),
+            None,
+        )
+        .unwrap();
+        let entry = latest(&conn);
+        assert_eq!(entry.issue, Some(HistoryIssue::Failed));
+        assert_eq!(entry.issue_note, None);
+    }
+
+    #[test]
+    fn flagging_a_missing_entry_fails() {
+        let conn = setup_conn();
+        assert!(HistoryManager::set_issue_with_conn(
+            &conn,
+            42,
+            Some(HistoryIssue::Failed),
+            None,
+            None
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn retention_keeps_flagged_entries() {
+        let conn = setup_conn();
+        insert_entry(&conn, 100, "plain", None);
+        insert_entry(&conn, 200, "flagged", None);
+        let flagged = latest(&conn).id;
+        HistoryManager::set_issue_with_conn(&conn, flagged, Some(HistoryIssue::Failed), None, None)
+            .unwrap();
+
+        let deletable: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT transcription_text FROM transcription_history WHERE NOT ({KEPT_BY_RETENTION})"
+            ))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(deletable, vec!["plain".to_string()]);
     }
 }

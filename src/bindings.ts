@@ -1033,6 +1033,18 @@ async toggleHistoryEntrySaved(id: number) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Flags the entry as failed or inaccurate with the user's notes, or clears
+ * the flag when `issue` is `None`. Flagged entries survive retention.
+ */
+async setHistoryEntryIssue(id: number, issue: HistoryIssue | null, note: string | null, expectedText: string | null) : Promise<Result<HistoryEntry, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_history_entry_issue", { id, issue, note, expectedText }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getAudioFilePath(fileName: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_audio_file_path", { fileName }) };
@@ -1342,7 +1354,31 @@ engine_model: string | null;
  * Milliseconds from releasing the dictation key to the paste finishing;
  * `None` unless the original dictation's paste succeeded.
  */
-latency_ms: number | null }
+latency_ms: number | null;
+/**
+ * What the user marked wrong with it; `None` when unflagged.
+ */
+issue: HistoryIssue | null;
+/**
+ * The user's note on the issue.
+ */
+issue_note: string | null;
+/**
+ * What the user says was actually spoken.
+ */
+expected_text: string | null }
+/**
+ * What the user marked wrong with a transcription.
+ */
+export type HistoryIssue =
+/**
+ * No text came out, or the user had to transcribe it again.
+ */
+"failed" |
+/**
+ * Text came out, but not what was said.
+ */
+"inaccurate"
 export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
 /**
  * Result of changing keyboard implementation

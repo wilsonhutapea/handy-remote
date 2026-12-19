@@ -1047,6 +1047,9 @@ mod tests {
             engine_host: None,
             engine_model: None,
             latency_ms: None,
+            issue: None,
+            issue_note: None,
+            expected_text: None,
         }
     }
 

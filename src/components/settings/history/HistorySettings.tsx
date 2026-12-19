@@ -12,6 +12,7 @@ import {
   Copy,
   FileAudio,
   FilePlus,
+  Flag,
   FolderOpen,
   RotateCcw,
   Star,
@@ -37,6 +38,7 @@ import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { copyToClipboard } from "./clipboard";
 import { engineLabel, formatLatency } from "./engineLabel";
+import { IssueEditor, IssueSummary } from "./IssueEditor";
 import {
   pickAndTranscribeFiles,
   useFileReadsStore,
@@ -405,6 +407,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  const [editingIssue, setEditingIssue] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
 
   // Queued or being transcribed in the background.
@@ -561,6 +564,21 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             </IconButton>
           )}
           <IconButton
+            onClick={() => setEditingIssue(!editingIssue)}
+            active={entry.issue !== null}
+            title={
+              entry.issue
+                ? t("settings.history.issue.edit")
+                : t("settings.history.issue.flag")
+            }
+          >
+            <Flag
+              width={16}
+              height={16}
+              fill={entry.issue ? "currentColor" : "none"}
+            />
+          </IconButton>
+          <IconButton
             onClick={handleDeleteEntry}
             title={t("settings.history.delete")}
           >
@@ -612,6 +630,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
               ? t("settings.history.showLess")
               : t("settings.history.showMore")}
           </button>
+        )}
+        {editingIssue ? (
+          <IssueEditor entry={entry} onClose={() => setEditingIssue(false)} />
+        ) : (
+          <IssueSummary entry={entry} />
         )}
       </div>
 
