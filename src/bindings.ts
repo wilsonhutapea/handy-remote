@@ -1366,7 +1366,21 @@ issue_note: string | null;
 /**
  * What the user says was actually spoken.
  */
-expected_text: string | null }
+expected_text: string | null;
+/**
+ * The post-processing provider's id; `None` unless post-processing
+ * produced `post_processed_text` after this was recorded.
+ */
+post_process_provider: string | null;
+/**
+ * The post-processing model; set alongside `post_process_provider`.
+ */
+post_process_model: string | null;
+/**
+ * Milliseconds post-processing took, including a failed or timed-out
+ * attempt; `None` when it didn't run or before it was recorded.
+ */
+post_process_ms: number | null }
 /**
  * What the user marked wrong with a transcription.
  */

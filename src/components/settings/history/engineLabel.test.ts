@@ -3,13 +3,14 @@ import { engineLabel, formatLatency } from "./engineLabel";
 
 assert.equal(
   engineLabel("openrouter.ai", "microsoft/mai-transcribe-2.5"),
-  "OpenRouter",
+  "microsoft/mai-transcribe-2.5 (OpenRouter)",
 );
 assert.equal(
   engineLabel("my-res.cognitiveservices.azure.com", "MAI-Transcribe-2.5"),
-  "Azure",
+  "MAI-Transcribe-2.5 (Azure)",
 );
-assert.equal(engineLabel("192.168.1.20", "whisper"), "192.168.1.20");
+assert.equal(engineLabel("192.168.1.20", "whisper"), "whisper (192.168.1.20)");
+assert.equal(engineLabel("api.groq.com", null), "Groq");
 assert.equal(engineLabel(null, "Parakeet V3"), "Parakeet V3");
 assert.equal(engineLabel(null, null), null);
 

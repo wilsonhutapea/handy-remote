@@ -47,12 +47,16 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
     ("issue", "TEXT"),
     ("issue_note", "TEXT"),
     ("expected_text", "TEXT"),
+    ("post_process_provider", "TEXT"),
+    ("post_process_model", "TEXT"),
+    ("post_process_ms", "INTEGER"),
 ];
 
 /// Every column a [`HistoryEntry`] is read from.
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
     post_processed_text, post_process_prompt, post_process_requested, source_name, language, \
-    language_source, engine_host, engine_model, latency_ms, issue, issue_note, expected_text";
+    language_source, engine_host, engine_model, latency_ms, issue, issue_note, expected_text, \
+    post_process_provider, post_process_model, post_process_ms";
 
 /// What the user marked wrong with a transcription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -144,6 +148,24 @@ pub struct HistoryEntry {
     pub issue_note: Option<String>,
     /// What the user says was actually spoken.
     pub expected_text: Option<String>,
+    /// The post-processing provider's id; `None` unless post-processing
+    /// produced `post_processed_text` after this was recorded.
+    pub post_process_provider: Option<String>,
+    /// The post-processing model; set alongside `post_process_provider`.
+    pub post_process_model: Option<String>,
+    /// Milliseconds post-processing took, including a failed or timed-out
+    /// attempt; `None` when it didn't run or before it was recorded.
+    pub post_process_ms: Option<i64>,
+}
+
+/// What post-processing a transcription produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostProcessRecord {
+    pub text: Option<String>,
+    pub prompt: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub duration_ms: Option<i64>,
 }
 
 pub struct HistoryManager {
@@ -344,6 +366,9 @@ impl HistoryManager {
                 .and_then(HistoryIssue::parse),
             issue_note: row.get("issue_note")?,
             expected_text: row.get("expected_text")?,
+            post_process_provider: row.get("post_process_provider")?,
+            post_process_model: row.get("post_process_model")?,
+            post_process_ms: row.get("post_process_ms")?,
         })
     }
 
@@ -358,8 +383,7 @@ impl HistoryManager {
         file_name: String,
         transcription_text: String,
         post_process_requested: bool,
-        post_processed_text: Option<String>,
-        post_process_prompt: Option<String>,
+        post_process: PostProcessRecord,
         language: Option<LanguageDecision>,
         transcribed_by: Option<TranscribedBy>,
     ) -> Result<HistoryEntry> {
@@ -375,9 +399,12 @@ impl HistoryManager {
             saved: false,
             title: String::new(),
             transcription_text,
-            post_processed_text,
-            post_process_prompt,
+            post_processed_text: post_process.text,
+            post_process_prompt: post_process.prompt,
             post_process_requested,
+            post_process_provider: post_process.provider,
+            post_process_model: post_process.model,
+            post_process_ms: post_process.duration_ms,
             source_name: None,
             language,
             language_source,
@@ -408,6 +435,9 @@ impl HistoryManager {
             post_processed_text: None,
             post_process_prompt: None,
             post_process_requested: false,
+            post_process_provider: None,
+            post_process_model: None,
+            post_process_ms: None,
             source_name: Some(source_name),
             language: None,
             language_source: None,
@@ -440,8 +470,11 @@ impl HistoryManager {
                 language_source,
                 engine_host,
                 engine_model,
-                latency_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                latency_ms,
+                post_process_provider,
+                post_process_model,
+                post_process_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 &entry.file_name,
                 entry.timestamp,
@@ -457,6 +490,9 @@ impl HistoryManager {
                 &entry.engine_host,
                 &entry.engine_model,
                 entry.latency_ms,
+                &entry.post_process_provider,
+                &entry.post_process_model,
+                entry.post_process_ms,
             ],
         )?;
         entry.id = conn.last_insert_rowid();
@@ -480,12 +516,30 @@ impl HistoryManager {
         &self,
         id: i64,
         transcription_text: String,
-        post_processed_text: Option<String>,
-        post_process_prompt: Option<String>,
+        post_process: PostProcessRecord,
         language: Option<LanguageDecision>,
     ) -> Result<HistoryEntry> {
-        let (language, language_source) = split_language(language);
         let conn = self.get_connection()?;
+        Self::update_transcription_with_conn(
+            &conn,
+            id,
+            transcription_text,
+            post_process,
+            language,
+        )?;
+        debug!("Updated transcription for history entry {}", id);
+        self.announce_updated(&conn, id)
+    }
+
+    /// A retranscription replaces every post-process field with the new run's.
+    fn update_transcription_with_conn(
+        conn: &Connection,
+        id: i64,
+        transcription_text: String,
+        post_process: PostProcessRecord,
+        language: Option<LanguageDecision>,
+    ) -> Result<()> {
+        let (language, language_source) = split_language(language);
         let updated = conn.execute(
             "UPDATE transcription_history
              SET transcription_text = ?1,
@@ -495,14 +549,20 @@ impl HistoryManager {
                  language_source = ?5,
                  engine_host = NULL,
                  engine_model = NULL,
-                 latency_ms = NULL
-             WHERE id = ?6",
+                 latency_ms = NULL,
+                 post_process_provider = ?6,
+                 post_process_model = ?7,
+                 post_process_ms = ?8
+             WHERE id = ?9",
             params![
                 transcription_text,
-                post_processed_text,
-                post_process_prompt,
+                post_process.text,
+                post_process.prompt,
                 language,
                 language_source.map(LanguageSource::as_str),
+                post_process.provider,
+                post_process.model,
+                post_process.duration_ms,
                 id
             ],
         )?;
@@ -510,9 +570,7 @@ impl HistoryManager {
         if updated == 0 {
             return Err(anyhow!("History entry {} not found", id));
         }
-
-        debug!("Updated transcription for history entry {}", id);
-        self.announce_updated(&conn, id)
+        Ok(())
     }
 
     /// Flag entry `id` with `issue` and the user's notes, or clear the flag
@@ -910,7 +968,10 @@ mod tests {
                 latency_ms INTEGER,
                 issue TEXT,
                 issue_note TEXT,
-                expected_text TEXT
+                expected_text TEXT,
+                post_process_provider TEXT,
+                post_process_model TEXT,
+                post_process_ms INTEGER
             );",
         )
         .expect("create transcription_history table");
@@ -1001,6 +1062,44 @@ mod tests {
             entry.engine_model.as_deref(),
             Some("microsoft/mai-transcribe-2.5")
         );
+    }
+
+    #[test]
+    fn retranscribing_replaces_the_post_process_fields() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory db");
+        HistoryManager::apply_migrations(&mut conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO transcription_history (file_name, timestamp, title, transcription_text, post_processed_text, post_process_requested, post_process_provider, post_process_model, post_process_ms, latency_ms)
+             VALUES ('a.wav', 1, 'a', 'um hi', 'Hi.', 1, 'openai', 'gpt-4.1-mini', 620, 3410)",
+            [],
+        )
+        .expect("insert entry");
+        let id = latest(&conn).id;
+        assert_eq!(
+            latest(&conn).post_process_model.as_deref(),
+            Some("gpt-4.1-mini")
+        );
+        assert_eq!(latest(&conn).post_process_ms, Some(620));
+
+        HistoryManager::update_transcription_with_conn(
+            &conn,
+            id,
+            "um hello".into(),
+            PostProcessRecord {
+                duration_ms: Some(30_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let entry = latest(&conn);
+        assert_eq!(entry.transcription_text, "um hello");
+        assert_eq!(entry.post_processed_text, None);
+        assert_eq!(entry.post_process_provider, None);
+        assert_eq!(entry.post_process_model, None);
+        assert_eq!(entry.post_process_ms, Some(30_000));
+        assert_eq!(entry.latency_ms, None);
+        assert!(entry.post_process_requested);
     }
 
     #[test]

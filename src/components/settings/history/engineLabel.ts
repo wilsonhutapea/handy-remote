@@ -10,18 +10,17 @@ const KNOWN_HOSTS: { matches: (host: string) => boolean; name: string }[] = [
 ];
 
 /**
- * A short name for what transcribed an entry: the server's brand, its bare
- * host when unknown, or the local model's name. `null` when not recorded.
+ * What transcribed an entry: "Model (Brand)" for a server, with its bare host
+ * when the brand is unknown, or the local model's name. `null` when not recorded.
  */
 export function engineLabel(
   host: string | null,
   model: string | null,
 ): string | null {
-  if (host) {
-    const normalized = host.toLowerCase();
-    return KNOWN_HOSTS.find((k) => k.matches(normalized))?.name ?? host;
-  }
-  return model;
+  if (!host) return model;
+  const normalized = host.toLowerCase();
+  const server = KNOWN_HOSTS.find((k) => k.matches(normalized))?.name ?? host;
+  return model ? `${model} (${server})` : server;
 }
 
 /** Latency as "840 ms" under a second, else "1.24 s". */

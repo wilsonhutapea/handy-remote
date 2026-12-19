@@ -1050,6 +1050,9 @@ mod tests {
             issue: None,
             issue_note: None,
             expected_text: None,
+            post_process_provider: None,
+            post_process_model: None,
+            post_process_ms: None,
         }
     }
 

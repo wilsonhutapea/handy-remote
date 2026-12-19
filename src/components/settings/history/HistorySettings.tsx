@@ -16,7 +16,6 @@ import {
   FolderOpen,
   RotateCcw,
   Star,
-  Timer,
   Trash2,
   X,
 } from "lucide-react";
@@ -37,8 +36,9 @@ import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { copyToClipboard } from "./clipboard";
-import { engineLabel, formatLatency } from "./engineLabel";
+import { EntryInfoLine } from "./EntryInfoLine";
 import { IssueEditor, IssueSummary } from "./IssueEditor";
+import { postProcessStatus } from "./postProcessStatus";
 import {
   pickAndTranscribeFiles,
   useFileReadsStore,
@@ -335,7 +335,7 @@ export const HistorySettings: React.FC = () => {
                 entry={entry}
                 job={jobs[entry.id]}
                 onToggleSaved={() => toggleSaved(entry.id)}
-                onCopyText={() => copyToClipboard(entry.transcription_text)}
+                onCopyText={copyToClipboard}
                 getAudioUrl={getAudioUrl}
                 deleteAudio={deleteAudioEntry}
                 retryTranscription={commands.retryHistoryEntryTranscription}
@@ -384,7 +384,7 @@ interface HistoryEntryProps {
   entry: HistoryEntry;
   job?: ActiveJobStatus;
   onToggleSaved: () => void;
-  onCopyText: () => Promise<boolean>;
+  onCopyText: (text: string) => Promise<boolean>;
   getAudioUrl: (fileName: string) => Promise<string | null>;
   deleteAudio: (id: number) => Promise<void>;
   retryTranscription: (id: number) => Promise<void>;
@@ -408,6 +408,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const [editingIssue, setEditingIssue] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
 
   // Queued or being transcribed in the background.
@@ -417,6 +418,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   }, [retrying]);
   const hasTranscription = entry.transcription_text.trim().length > 0;
   const folded = hasTranscription && !retrying && !expanded;
+  const cleanup = postProcessStatus(entry);
+  const shownText =
+    cleanup?.kind === "cleaned" && !showOriginal
+      ? cleanup.text
+      : entry.transcription_text;
 
   // Offer "Show more" only when the folded text is actually cut off.
   useLayoutEffect(() => {
@@ -427,7 +433,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [folded, entry.transcription_text]);
+  }, [folded, shownText]);
 
   const handleLoadAudio = useCallback(
     () => getAudioUrl(entry.file_name),
@@ -439,7 +445,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       return;
     }
 
-    const copied = await onCopyText();
+    const copied = await onCopyText(shownText);
     if (!copied) {
       notify({ title: t("settings.history.copyError") });
       return;
@@ -459,18 +465,6 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   };
 
   const formattedDate = formatDateTime(String(entry.timestamp), i18n.language);
-  const engine = engineLabel(entry.engine_host, entry.engine_model);
-  const engineTooltip = [
-    entry.latency_ms !== null && t("settings.history.latencyTooltip"),
-    entry.engine_host &&
-      entry.engine_model &&
-      t("settings.history.engineTooltip", {
-        model: entry.engine_model,
-        host: entry.engine_host,
-      }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   let progressText = t("settings.history.transcribing");
   if (job?.state === "queued") {
@@ -493,27 +487,6 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             >
               <FileAudio width={14} height={14} className="shrink-0" />
               <span className="truncate">{entry.source_name}</span>
-            </span>
-          )}
-          {(entry.latency_ms !== null || engine) && (
-            <span
-              className="flex items-center gap-1 min-w-0 text-sm text-ink-3"
-              title={engineTooltip}
-            >
-              {entry.latency_ms !== null && (
-                <>
-                  <Timer width={14} height={14} className="shrink-0" />
-                  <span className="shrink-0">
-                    {formatLatency(entry.latency_ms, i18n.language)}
-                  </span>
-                </>
-              )}
-              {entry.latency_ms !== null && engine && (
-                <span aria-hidden className="shrink-0 px-1">
-                  ·
-                </span>
-              )}
-              {engine && <span className="truncate">{engine}</span>}
             </span>
           )}
         </div>
@@ -614,7 +587,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
           {retrying
             ? progressText
             : hasTranscription
-              ? entry.transcription_text
+              ? shownText
               : entry.source_name
                 ? // Cancelled, interrupted by a quit, or failed.
                   t("settings.history.notTranscribed")
@@ -630,6 +603,14 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
               ? t("settings.history.showLess")
               : t("settings.history.showMore")}
           </button>
+        )}
+        {!retrying && (
+          <EntryInfoLine
+            entry={entry}
+            status={cleanup}
+            showOriginal={showOriginal}
+            onToggleOriginal={() => setShowOriginal(!showOriginal)}
+          />
         )}
         {editingIssue ? (
           <IssueEditor entry={entry} onClose={() => setEditingIssue(false)} />

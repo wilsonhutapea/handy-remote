@@ -3,7 +3,7 @@ use crate::apple_intelligence;
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
-use crate::managers::history::HistoryManager;
+use crate::managers::history::{HistoryManager, PostProcessRecord};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
 use crate::managers::transcription::StreamWorkKind;
@@ -449,8 +449,7 @@ async fn post_process_transcription(
 
 pub(crate) struct ProcessedTranscription {
     pub final_text: String,
-    pub post_processed_text: Option<String>,
-    pub post_process_prompt: Option<String>,
+    pub post_process: PostProcessRecord,
     /// `final_text` is the bare transcript because post-processing failed.
     pub post_process_failed: bool,
 }
@@ -462,11 +461,11 @@ pub(crate) async fn process_transcription_output(
 ) -> ProcessedTranscription {
     let settings = get_settings(app);
     let mut final_text = transcription.to_string();
-    let mut post_processed_text: Option<String> = None;
-    let mut post_process_prompt: Option<String> = None;
+    let mut record = PostProcessRecord::default();
     let mut post_process_failed = false;
 
     if post_process {
+        let started = Instant::now();
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
             POST_PROCESS_TIMEOUT,
@@ -485,11 +484,14 @@ pub(crate) async fn process_transcription_output(
                 PostProcessOutcome::Failed
             }
         };
+        if !matches!(outcome, PostProcessOutcome::Skipped) {
+            record.duration_ms = Some(started.elapsed().as_millis() as i64);
+        }
         match outcome {
             PostProcessOutcome::Skipped => {}
             PostProcessOutcome::Failed => post_process_failed = true,
             PostProcessOutcome::Done(processed_text) => {
-                post_processed_text = Some(processed_text.clone());
+                record.text = Some(processed_text.clone());
                 final_text = processed_text;
 
                 if let Some(prompt_id) = &settings.post_process_selected_prompt_id {
@@ -498,8 +500,17 @@ pub(crate) async fn process_transcription_output(
                         .iter()
                         .find(|prompt| &prompt.id == prompt_id)
                     {
-                        post_process_prompt = Some(prompt.prompt.clone());
+                        record.prompt = Some(prompt.prompt.clone());
                     }
+                }
+                // The same lookup post_process_transcription made to run it.
+                if let Some(provider) = settings.active_post_process_provider() {
+                    record.provider = Some(provider.id.clone());
+                    record.model = settings
+                        .post_process_models
+                        .get(&provider.id)
+                        .map(|model| model.trim().to_string())
+                        .filter(|model| !model.is_empty());
                 }
             }
         }
@@ -507,8 +518,7 @@ pub(crate) async fn process_transcription_output(
 
     ProcessedTranscription {
         final_text,
-        post_processed_text,
-        post_process_prompt,
+        post_process: record,
         post_process_failed,
     }
 }
@@ -880,8 +890,7 @@ impl ShortcutAction for TranscribeAction {
                                     file_name,
                                     transcription,
                                     post_process,
-                                    processed.post_processed_text.clone(),
-                                    processed.post_process_prompt.clone(),
+                                    processed.post_process.clone(),
                                     language,
                                     transcribed_by,
                                 ) {
@@ -958,41 +967,41 @@ impl ShortcutAction for TranscribeAction {
                                                             "Failed to save dictation latency: {}",
                                                             e
                                                         );
+                                                        }
                                                     }
+                                                    // Leave a newer session's notice alone.
+                                                    if owns_ui() {
+                                                        notices::clear(
+                                                            &ah_clone,
+                                                            NoticeSource::Dictation,
+                                                        );
+                                                    }
+                                                    let notice = post_process_failed.then(|| {
+                                                        Notice::new(
+                                                            NoticeCode::PostProcessFailed,
+                                                            NoticeSource::Dictation,
+                                                        )
+                                                    });
+                                                    (TranscriptionOutcome::Typed, notice)
                                                 }
-                                                // Leave a newer session's notice alone.
-                                                if owns_ui() {
-                                                    notices::clear(
-                                                        &ah_clone,
-                                                        NoticeSource::Dictation,
-                                                    );
-                                                }
-                                                let notice = post_process_failed.then(|| {
-                                                    Notice::new(
-                                                        NoticeCode::PostProcessFailed,
-                                                        NoticeSource::Dictation,
-                                                    )
-                                                });
-                                                (TranscriptionOutcome::Typed, notice)
-                                            }
-                                            Ok(utils::PasteOutcome::Blocked) => (
-                                                TranscriptionOutcome::Failed,
-                                                Some(Notice::new(
-                                                    NoticeCode::PasteBlockedElevated,
-                                                    NoticeSource::Dictation,
-                                                )),
-                                            ),
-                                            Err(e) => {
-                                                error!("Failed to paste transcription: {}", e);
-                                                (
+                                                Ok(utils::PasteOutcome::Blocked) => (
                                                     TranscriptionOutcome::Failed,
                                                     Some(Notice::new(
-                                                        NoticeCode::PasteFailed,
+                                                        NoticeCode::PasteBlockedElevated,
                                                         NoticeSource::Dictation,
                                                     )),
-                                                )
-                                            }
-                                        };
+                                                ),
+                                                Err(e) => {
+                                                    error!("Failed to paste transcription: {}", e);
+                                                    (
+                                                        TranscriptionOutcome::Failed,
+                                                        Some(Notice::new(
+                                                            NoticeCode::PasteFailed,
+                                                            NoticeSource::Dictation,
+                                                        )),
+                                                    )
+                                                }
+                                            };
                                         match (owns_ui(), notice) {
                                             (true, Some(notice)) => {
                                                 notices::raise(&ah_clone, notice)
@@ -1054,8 +1063,7 @@ impl ShortcutAction for TranscribeAction {
                                     file_name,
                                     String::new(),
                                     post_process,
-                                    None,
-                                    None,
+                                    PostProcessRecord::default(),
                                     None,
                                     None,
                                 ) {
