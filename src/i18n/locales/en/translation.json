@@ -695,6 +695,8 @@
     "history": {
       "title": "History",
       "openFolder": "Open Recordings Folder",
+      "latencyTooltip": "Key release to text pasted",
+      "engineTooltip": "{{model}} at {{host}}",
       "loading": "Loading history...",
       "empty": "No transcriptions yet. Start recording to build your history!",
       "copyToClipboard": "Copy transcription to clipboard",

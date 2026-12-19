@@ -1328,7 +1328,21 @@ language: string | null;
 /**
  * How that language was chosen; `None` before it was recorded.
  */
-language_source: LanguageSource | null }
+language_source: LanguageSource | null;
+/**
+ * The transcription server's host; `None` for a local model, a file, or
+ * before it was recorded.
+ */
+engine_host: string | null;
+/**
+ * The server's model or the local model's name; `None` when unknown.
+ */
+engine_model: string | null;
+/**
+ * Milliseconds from releasing the dictation key to the paste finishing;
+ * `None` unless the original dictation's paste succeeded.
+ */
+latency_ms: number | null }
 export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
 /**
  * Result of changing keyboard implementation

@@ -1044,6 +1044,9 @@ mod tests {
             source_name: None,
             language: None,
             language_source: None,
+            engine_host: None,
+            engine_model: None,
+            latency_ms: None,
         }
     }
 

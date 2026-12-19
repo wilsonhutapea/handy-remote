@@ -37,12 +37,28 @@ static MIGRATIONS: &[M] = &[
 
 /// Nullable columns added outside [`MIGRATIONS`]; see
 /// [`HistoryManager::apply_migrations`].
-const ADDED_COLUMNS: &[&str] = &["source_name", "language", "language_source"];
+const ADDED_COLUMNS: &[(&str, &str)] = &[
+    ("source_name", "TEXT"),
+    ("language", "TEXT"),
+    ("language_source", "TEXT"),
+    ("engine_host", "TEXT"),
+    ("engine_model", "TEXT"),
+    ("latency_ms", "INTEGER"),
+];
 
 /// Every column a [`HistoryEntry`] is read from.
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
     post_processed_text, post_process_prompt, post_process_requested, source_name, language, \
-    language_source";
+    language_source, engine_host, engine_model, latency_ms";
+
+/// What transcribed a dictation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscribedBy {
+    /// The transcription server's host; `None` for a local model.
+    pub host: Option<String>,
+    /// The server's model, or the local model's name.
+    pub model: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PaginatedHistory {
@@ -81,6 +97,14 @@ pub struct HistoryEntry {
     pub language: Option<String>,
     /// How that language was chosen; `None` before it was recorded.
     pub language_source: Option<LanguageSource>,
+    /// The transcription server's host; `None` for a local model, a file, or
+    /// before it was recorded.
+    pub engine_host: Option<String>,
+    /// The server's model or the local model's name; `None` when unknown.
+    pub engine_model: Option<String>,
+    /// Milliseconds from releasing the dictation key to the paste finishing;
+    /// `None` unless the original dictation's paste succeeded.
+    pub latency_ms: Option<i64>,
 }
 
 pub struct HistoryManager {
@@ -173,10 +197,10 @@ impl HistoryManager {
 
         // Not a migration: a higher user_version makes released builds refuse
         // the database, while an extra nullable column is invisible to them.
-        for column in ADDED_COLUMNS {
+        for (column, sql_type) in ADDED_COLUMNS {
             if !Self::has_column(conn, column)? {
                 conn.execute(
-                    &format!("ALTER TABLE transcription_history ADD COLUMN {column} TEXT"),
+                    &format!("ALTER TABLE transcription_history ADD COLUMN {column} {sql_type}"),
                     [],
                 )?;
                 info!("Added the {column} column to transcription history");
@@ -272,6 +296,9 @@ impl HistoryManager {
                 .get::<_, Option<String>>("language_source")?
                 .as_deref()
                 .and_then(LanguageSource::parse),
+            engine_host: row.get("engine_host")?,
+            engine_model: row.get("engine_model")?,
+            latency_ms: row.get("latency_ms")?,
         })
     }
 
@@ -289,8 +316,13 @@ impl HistoryManager {
         post_processed_text: Option<String>,
         post_process_prompt: Option<String>,
         language: Option<LanguageDecision>,
+        transcribed_by: Option<TranscribedBy>,
     ) -> Result<HistoryEntry> {
         let (language, language_source) = split_language(language);
+        let (engine_host, engine_model) = match transcribed_by {
+            Some(by) => (by.host, Some(by.model)),
+            None => (None, None),
+        };
         let entry = self.insert_entry(HistoryEntry {
             id: 0,
             file_name,
@@ -304,6 +336,9 @@ impl HistoryManager {
             source_name: None,
             language,
             language_source,
+            engine_host,
+            engine_model,
+            latency_ms: None,
         })?;
 
         self.cleanup_old_entries()?;
@@ -328,6 +363,9 @@ impl HistoryManager {
             source_name: Some(source_name),
             language: None,
             language_source: None,
+            engine_host: None,
+            engine_model: None,
+            latency_ms: None,
         })
     }
 
@@ -348,8 +386,11 @@ impl HistoryManager {
                 post_process_requested,
                 source_name,
                 language,
-                language_source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                language_source,
+                engine_host,
+                engine_model,
+                latency_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 &entry.file_name,
                 entry.timestamp,
@@ -362,6 +403,9 @@ impl HistoryManager {
                 &entry.source_name,
                 &entry.language,
                 entry.language_source.map(LanguageSource::as_str),
+                &entry.engine_host,
+                &entry.engine_model,
+                entry.latency_ms,
             ],
         )?;
         entry.id = conn.last_insert_rowid();
@@ -397,7 +441,10 @@ impl HistoryManager {
                  post_processed_text = ?2,
                  post_process_prompt = ?3,
                  language = ?4,
-                 language_source = ?5
+                 language_source = ?5,
+                 engine_host = NULL,
+                 engine_model = NULL,
+                 latency_ms = NULL
              WHERE id = ?6",
             params![
                 transcription_text,
@@ -413,13 +460,30 @@ impl HistoryManager {
             return Err(anyhow!("History entry {} not found", id));
         }
 
+        debug!("Updated transcription for history entry {}", id);
+        self.announce_updated(&conn, id)
+    }
+
+    /// Record how long a dictation took from key release to paste.
+    pub fn set_latency(&self, id: i64, latency_ms: i64) -> Result<HistoryEntry> {
+        let conn = self.get_connection()?;
+        let updated = conn.execute(
+            "UPDATE transcription_history SET latency_ms = ?1 WHERE id = ?2",
+            params![latency_ms, id],
+        )?;
+        if updated == 0 {
+            return Err(anyhow!("History entry {} not found", id));
+        }
+        self.announce_updated(&conn, id)
+    }
+
+    /// Read back entry `id` and tell the frontend it changed.
+    fn announce_updated(&self, conn: &Connection, id: i64) -> Result<HistoryEntry> {
         let entry = conn.query_row(
             &format!("SELECT {ENTRY_COLUMNS} FROM transcription_history WHERE id = ?1"),
             params![id],
             Self::map_history_entry,
         )?;
-
-        debug!("Updated transcription for history entry {}", id);
 
         if let Err(e) = (HistoryUpdatePayload::Updated {
             entry: entry.clone(),
@@ -750,7 +814,10 @@ mod tests {
                 post_process_requested BOOLEAN NOT NULL DEFAULT 0,
                 source_name TEXT,
                 language TEXT,
-                language_source TEXT
+                language_source TEXT,
+                engine_host TEXT,
+                engine_model TEXT,
+                latency_ms INTEGER
             );",
         )
         .expect("create transcription_history table");
@@ -792,7 +859,7 @@ mod tests {
     fn migrating_adds_columns_without_raising_the_version() {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");
         HistoryManager::apply_migrations(&mut conn).expect("migrate");
-        for column in ADDED_COLUMNS {
+        for (column, _) in ADDED_COLUMNS {
             assert!(HistoryManager::has_column(&conn, column).expect("read table info"));
         }
         assert_eq!(user_version(&conn), MIGRATIONS.len() as i32);
@@ -820,6 +887,27 @@ mod tests {
             .expect("fetch latest entry")
             .expect("entry exists");
         assert_eq!(entry.transcription_text, "still works");
+    }
+
+    #[test]
+    fn a_migrated_database_reads_back_latency_and_engine() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory db");
+        HistoryManager::apply_migrations(&mut conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO transcription_history (file_name, timestamp, title, transcription_text, engine_host, engine_model, latency_ms)
+             VALUES ('a.wav', 1, 'a', 'hi', 'openrouter.ai', 'microsoft/mai-transcribe-2.5', ?1)",
+            [1240_i64],
+        )
+        .expect("insert entry");
+        let entry = HistoryManager::get_latest_entry_with_conn(&conn)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.latency_ms, Some(1240));
+        assert_eq!(entry.engine_host.as_deref(), Some("openrouter.ai"));
+        assert_eq!(
+            entry.engine_model.as_deref(),
+            Some("microsoft/mai-transcribe-2.5")
+        );
     }
 
     #[test]

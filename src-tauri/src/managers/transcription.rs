@@ -13,6 +13,7 @@ use crate::language_detection::{
     IdentifyError, LanguageDecision, LanguageDetector, LanguageSource, Plan,
 };
 use crate::managers::audio::{create_smoothed_detector, AudioRecordingManager};
+use crate::managers::history::TranscribedBy;
 use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
@@ -1204,6 +1205,7 @@ impl TranscriptionManager {
             return Ok(Transcription {
                 text: String::new(),
                 language: None,
+                transcribed_by: None,
             });
         }
 
@@ -1243,6 +1245,10 @@ impl TranscriptionManager {
                     return Ok(Transcription {
                         text,
                         language: None,
+                        transcribed_by: Some(TranscribedBy {
+                            host: Some(server_host(&settings.remote_transcription_url)),
+                            model: settings.remote_transcription_model.clone(),
+                        }),
                     });
                 }
                 Err(e) => {
@@ -1304,11 +1310,22 @@ impl TranscriptionManager {
             );
         }
 
+        // Read before the unload below forgets which model ran.
+        let transcribed_by = self.get_current_model().map(|id| TranscribedBy {
+            host: None,
+            model: self
+                .model_manager
+                .get_model_info(&id)
+                .map(|info| info.name)
+                .unwrap_or(id),
+        });
+
         self.maybe_unload_immediately("transcription");
 
         Ok(Transcription {
             text: final_result,
             language: Some(language),
+            transcribed_by,
         })
     }
 
@@ -1500,6 +1517,18 @@ pub struct Transcription {
     /// The language it ran in and how that was chosen; `None` when there was
     /// no audio to run.
     pub language: Option<LanguageDecision>,
+    /// The server or local model that produced it; `None` when there was no
+    /// audio to run.
+    pub transcribed_by: Option<TranscribedBy>,
+}
+
+/// The host part of a transcription server's URL, or the URL itself when it
+/// doesn't parse.
+fn server_host(url: &str) -> String {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.trim().to_string())
 }
 
 /// What one transcription decoded (live or in batch), with how its runs were

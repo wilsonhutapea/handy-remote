@@ -15,6 +15,7 @@ import {
   FolderOpen,
   RotateCcw,
   Star,
+  Timer,
   Trash2,
   X,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { copyToClipboard } from "./clipboard";
+import { engineLabel, formatLatency } from "./engineLabel";
 import {
   pickAndTranscribeFiles,
   useFileReadsStore,
@@ -454,6 +456,18 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   };
 
   const formattedDate = formatDateTime(String(entry.timestamp), i18n.language);
+  const engine = engineLabel(entry.engine_host, entry.engine_model);
+  const engineTooltip = [
+    entry.latency_ms !== null && t("settings.history.latencyTooltip"),
+    entry.engine_host &&
+      entry.engine_model &&
+      t("settings.history.engineTooltip", {
+        model: entry.engine_model,
+        host: entry.engine_host,
+      }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   let progressText = t("settings.history.transcribing");
   if (job?.state === "queued") {
@@ -476,6 +490,27 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             >
               <FileAudio width={14} height={14} className="shrink-0" />
               <span className="truncate">{entry.source_name}</span>
+            </span>
+          )}
+          {(entry.latency_ms !== null || engine) && (
+            <span
+              className="flex items-center gap-1 min-w-0 text-sm text-ink-3"
+              title={engineTooltip}
+            >
+              {entry.latency_ms !== null && (
+                <>
+                  <Timer width={14} height={14} className="shrink-0" />
+                  <span className="shrink-0">
+                    {formatLatency(entry.latency_ms, i18n.language)}
+                  </span>
+                </>
+              )}
+              {entry.latency_ms !== null && engine && (
+                <span aria-hidden className="shrink-0 px-1">
+                  ·
+                </span>
+              )}
+              {engine && <span className="truncate">{engine}</span>}
             </span>
           )}
         </div>
