@@ -1729,7 +1729,11 @@ fn lock_perf(perf: &Mutex<StreamPerf>) -> MutexGuard<'_, StreamPerf> {
 const REMOTE_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Covers a cloud API behind a slow VPN (WARP connects took 2 to 4 s); a down
 /// server still hands over to the local fallback within this.
-const REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tries to connect when there is no local fallback, so one network hiccup
+/// (e.g. just after the computer wakes) doesn't lose a dictation.
+const REMOTE_CONNECT_ATTEMPTS: u32 = 2;
+const REMOTE_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// Timeout of the reachability probe at recording start. A server on the
 /// local network or the same machine accepts a connection in milliseconds.
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -1790,6 +1794,53 @@ impl std::fmt::Display for RemoteUnreachable {
 }
 
 impl std::error::Error for RemoteUnreachable {}
+
+/// Whether a public address answers. Cloudflare's resolver by IP, so a broken
+/// DNS lookup doesn't count as an answer either way. Nothing is sent.
+pub fn internet_reachable() -> bool {
+    let address = std::net::SocketAddr::from(([1, 1, 1, 1], 443));
+    std::net::TcpStream::connect_timeout(&address, REMOTE_PROBE_TIMEOUT).is_ok()
+}
+
+/// The notice for a failed dictation. A server that was never reached is told
+/// apart from having no internet; any other failure keeps the general one.
+pub fn transcription_failure_code(
+    error: &anyhow::Error,
+    internet_reachable: impl FnOnce() -> bool,
+) -> NoticeCode {
+    if !error.is::<RemoteUnreachable>() {
+        NoticeCode::TranscriptionFailed
+    } else if internet_reachable() {
+        NoticeCode::ServerUnreachable
+    } else {
+        NoticeCode::NoInternet
+    }
+}
+
+/// Run `send` again while it fails to reach the server, within `timeout`
+/// overall. Nothing was delivered, so resending can't transcribe twice.
+fn retry_unreachable<T>(
+    attempts: u32,
+    timeout: Duration,
+    mut send: impl FnMut(Duration) -> Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let mut attempt = 1;
+    loop {
+        match send(timeout.saturating_sub(start.elapsed())) {
+            Err(e)
+                if e.is::<RemoteUnreachable>()
+                    && attempt < attempts
+                    && start.elapsed() + REMOTE_RETRY_DELAY < timeout =>
+            {
+                warn!("{}; retrying ({}/{})", e, attempt + 1, attempts);
+                thread::sleep(REMOTE_RETRY_DELAY);
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
 
 /// Whether a TCP connection to the host and port of `base_url` succeeds.
 /// Only the connection is tested, so no API key is needed.
@@ -1953,18 +2004,27 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
     let audio_file = encode_upload(audio, settings.remote_transcription_upload_format)?;
     let encode_time = encode_start.elapsed();
     let upload_bytes = audio_file.bytes.len();
+    // With a fallback, the local model takes over at once instead.
+    let attempts = if settings.remote_transcription_fallback && !settings.selected_model.is_empty()
+    {
+        1
+    } else {
+        REMOTE_CONNECT_ATTEMPTS
+    };
     let attempt = |audio_file: UploadFile, language: Option<String>, timeout: Duration| {
-        let (status, body) = send_remote_request(RemoteRequest {
-            api,
-            url: url.clone(),
-            audio_file,
-            model: settings.remote_transcription_model.trim().to_string(),
-            language,
-            custom_words: settings.custom_words.clone(),
-            response_format: if recheck { "verbose_json" } else { "json" },
-            api_key: api_key.clone(),
-            timeout,
-            connect_timeout: REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT,
+        let (status, body) = retry_unreachable(attempts, timeout, |timeout| {
+            send_remote_request(RemoteRequest {
+                api,
+                url: url.clone(),
+                audio_file: audio_file.clone(),
+                model: settings.remote_transcription_model.trim().to_string(),
+                language: language.clone(),
+                custom_words: settings.custom_words.clone(),
+                response_format: if recheck { "verbose_json" } else { "json" },
+                api_key: api_key.clone(),
+                timeout,
+                connect_timeout: REMOTE_TRANSCRIPTION_CONNECT_TIMEOUT,
+            })
         })?;
         if !status.is_success() {
             return Err(anyhow::anyhow!(
@@ -2127,7 +2187,15 @@ fn send_remote_request(req: RemoteRequest) -> Result<(reqwest::StatusCode, Strin
             }
             let url = req.url;
             let classify = move |e: reqwest::Error| {
-                let message = format!("Could not reach transcription server at {}: {}", url, e);
+                // reqwest's Display omits the cause (DNS, TCP, TLS).
+                let causes: String =
+                    std::iter::successors(std::error::Error::source(&e), |c| c.source())
+                        .map(|c| format!(": {c}"))
+                        .collect();
+                let message = format!(
+                    "Could not reach transcription server at {}: {}{}",
+                    url, e, causes
+                );
                 if e.is_connect() {
                     anyhow::Error::new(RemoteUnreachable(message))
                 } else if e.is_timeout() {
@@ -3074,6 +3142,78 @@ mod tests {
         let verbose: RemoteTranscriptionResponse =
             serde_json::from_str(r#"{"text":"hi","language":"en","duration":1.0}"#).unwrap();
         assert_eq!(verbose.language.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn remote_request_is_resent_only_when_the_server_was_not_reached() {
+        let timeout = Duration::from_secs(60);
+        let unreachable = || anyhow::Error::new(RemoteUnreachable("down".into()));
+
+        let mut sent = 0;
+        let result = retry_unreachable(3, timeout, |_| {
+            sent += 1;
+            if sent == 1 {
+                Err(unreachable())
+            } else {
+                Ok("text")
+            }
+        });
+        assert_eq!((result.unwrap(), sent), ("text", 2));
+
+        let mut sent = 0;
+        let result: Result<()> = retry_unreachable(3, timeout, |_| {
+            sent += 1;
+            Err(unreachable())
+        });
+        assert!(result.unwrap_err().is::<RemoteUnreachable>());
+        assert_eq!(sent, 3);
+
+        // The server may already be transcribing: don't send it twice.
+        let mut sent = 0;
+        let result: Result<()> = retry_unreachable(3, timeout, |_| {
+            sent += 1;
+            Err(anyhow::Error::new(RemoteTimedOut("busy".into())))
+        });
+        assert!(result.is_err());
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn failure_notice_tells_no_internet_from_an_unreachable_server() {
+        let unreachable = anyhow::Error::new(RemoteUnreachable("down".into()))
+            .context("no local model selected to fall back on");
+        assert_eq!(
+            transcription_failure_code(&unreachable, || false),
+            NoticeCode::NoInternet
+        );
+        assert_eq!(
+            transcription_failure_code(&unreachable, || true),
+            NoticeCode::ServerUnreachable
+        );
+        // The server answered or accepted the connection: don't check.
+        assert_eq!(
+            transcription_failure_code(&anyhow::anyhow!("returned 500"), || unreachable!()),
+            NoticeCode::TranscriptionFailed
+        );
+    }
+
+    #[test]
+    fn remote_connect_timeout_counts_as_unreachable() {
+        let error = send_remote_request(RemoteRequest {
+            api: RemoteApi::AzureSpeech,
+            // Non-routable, so the connection never completes.
+            url: "http://10.255.255.1:9".into(),
+            audio_file: encode_upload(&[0.0; 160], RemoteUploadFormat::Flac).unwrap(),
+            model: String::new(),
+            language: None,
+            custom_words: Vec::new(),
+            response_format: "json",
+            api_key: String::new(),
+            timeout: Duration::from_secs(30),
+            connect_timeout: Duration::from_millis(200),
+        })
+        .unwrap_err();
+        assert!(error.is::<RemoteUnreachable>(), "{error}");
     }
 
     #[test]

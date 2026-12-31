@@ -1027,7 +1027,11 @@
     "filePostProcessFailedTitle": "Transcribed Without Post-Processing",
     "filePostProcessFailed": "Post Process didn't finish, so the transcript was saved as is.",
     "fileTranscriptionFailedTitle": "File Transcription Failed",
-    "transcriptionFailedTitle": "Transcription Failed"
+    "transcriptionFailedTitle": "Transcription Failed",
+    "noInternetTitle": "No Internet Connection",
+    "noInternet": "Check your network, then re-transcribe from History.",
+    "serverUnreachableTitle": "Server Unreachable",
+    "serverUnreachable": "Your internet works, but the transcription server didn't respond. Re-transcribe from History."
   },
   "notices": {
     "errorOne": "{{n}} error",

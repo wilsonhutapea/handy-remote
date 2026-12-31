@@ -7,7 +7,9 @@ use crate::managers::history::{HistoryManager, PostProcessRecord};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
 use crate::managers::transcription::StreamWorkKind;
-use crate::managers::transcription::{Transcription, TranscriptionManager};
+use crate::managers::transcription::{
+    internet_reachable, transcription_failure_code, Transcription, TranscriptionManager,
+};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
 use crate::shortcut;
@@ -1049,13 +1051,11 @@ impl ShortcutAction for TranscribeAction {
                             }
 
                             error!("Transcription failed: {}", err);
+                            let code = transcription_failure_code(&err, internet_reachable);
                             notices::raise(
                                 &ah,
-                                Notice::new(
-                                    NoticeCode::TranscriptionFailed,
-                                    NoticeSource::Dictation,
-                                )
-                                .with_detail(err.to_string()),
+                                Notice::new(code, NoticeSource::Dictation)
+                                    .with_detail(err.to_string()),
                             );
                             // Save entry with empty text so user can retry
                             if wav_saved {
