@@ -305,3 +305,73 @@ fn silence_reports_end_with_the_recording() {
     let _ = h.sink.finish();
     assert!(h.silence.recv().is_err());
 }
+
+/// 100 ms of audible sound that `ScriptedVad` rejects.
+fn unrecognized_tenth() -> [f32; TENTH] {
+    let mut samples = [0.25; TENTH];
+    samples[0] = 0.0;
+    samples
+}
+
+#[test]
+fn a_long_recording_vad_rejects_entirely_comes_back_unfiltered() {
+    for policy in [VadPolicy::Offline, VadPolicy::Streaming] {
+        let mut h = harness(policy);
+        let sound = unrecognized_tenth();
+        for _ in 0..30 {
+            h.sink.process_chunk(chunk(&sound, TENTH));
+        }
+        // Final chunk: two real samples, two of zero padding.
+        h.sink.process_chunk(chunk(&[0.0, 0.5, 0.0, 0.0], 2));
+
+        let mut expected = sound.repeat(30);
+        expected.extend([0.0, 0.5]);
+        assert!(h.fed.lock().unwrap().is_empty());
+        let captured = h.sink.finish();
+        assert!(captured.samples.is_empty());
+        // Not `assert_eq!`: a failure would print 48,000 samples.
+        assert!(captured.rejected == Some(expected), "{policy:?}");
+    }
+}
+
+#[test]
+fn a_rejected_recording_of_three_seconds_or_less_is_not_handed_back() {
+    let mut h = harness(VadPolicy::Offline);
+    for _ in 0..30 {
+        h.sink.process_chunk(chunk(&unrecognized_tenth(), TENTH));
+    }
+    // Padding doesn't count towards the length.
+    h.sink.process_chunk(chunk(&[0.0; FRAME], 0));
+    assert!(h.sink.finish().rejected.is_none());
+}
+
+#[test]
+fn a_rejected_recording_needs_only_one_sound_to_be_handed_back() {
+    let mut h = harness(VadPolicy::Offline);
+    feed_zeros(&mut h, 96_000);
+    h.sink.process_chunk(chunk(&[0.0, 0.01, 0.0, 0.0], FRAME));
+    let captured = h.sink.finish();
+    assert!(captured.input_silent, "it still gets the silent notice");
+    assert_eq!(captured.rejected.map(|r| r.len()), Some(96_004));
+
+    let mut h = harness(VadPolicy::Offline);
+    feed_zeros(&mut h, 96_000);
+    assert!(h.sink.finish().rejected.is_none(), "all zeros");
+}
+
+#[test]
+fn a_recording_vad_kept_any_of_is_not_handed_back_unfiltered() {
+    let mut h = harness(VadPolicy::Offline);
+    for _ in 0..40 {
+        h.sink.process_chunk(chunk(&unrecognized_tenth(), TENTH));
+    }
+    h.sink.process_chunk(chunk(&[1.0; FRAME], FRAME));
+    assert_eq!(h.sink.unfiltered.capacity(), 0, "the raw copy is freed");
+    for _ in 0..40 {
+        h.sink.process_chunk(chunk(&unrecognized_tenth(), TENTH));
+    }
+    assert_eq!(h.sink.unfiltered.capacity(), 0, "and not collected again");
+    let captured = h.sink.finish();
+    assert_eq!(captured.samples, [1.0; FRAME]);
+    assert!(captured.rejected.is_none());
+}

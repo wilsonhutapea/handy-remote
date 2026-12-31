@@ -1,8 +1,8 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::apple_intelligence;
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
-use crate::audio_toolkit::VadPolicy;
-use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
+use crate::audio_toolkit::{save_wav_file, verify_wav_file, VadPolicy};
+use crate::managers::audio::{recording_notice_code, AudioRecordingManager, RecordedAudio};
 use crate::managers::history::{HistoryManager, PostProcessRecord};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +100,48 @@ fn finish_without_text(
     }
     set_tray_state(app, TrayIconState::Idle);
     emit_transcription_complete(app, empty_outcome(input_silent), sample_count, stop_time);
+}
+
+/// The name and path for a recording made now.
+fn new_recording_file(hm: &HistoryManager) -> (String, PathBuf) {
+    let file_name = format!("handy-{}.wav", chrono::Utc::now().timestamp());
+    let path = hm.recordings_dir().join(&file_name);
+    (file_name, path)
+}
+
+/// Starts writing at once, not when awaited; resolves to whether it succeeded.
+fn start_saving(path: PathBuf, samples: Vec<f32>) -> impl Future<Output = bool> {
+    let saving = tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = save_wav_file(&path, &samples) {
+            error!("Failed to save WAV file: {}", e);
+            return false;
+        }
+        if let Err(e) = verify_wav_file(&path, samples.len()) {
+            error!("WAV verification failed: {}", e);
+            return false;
+        }
+        true
+    });
+    async move {
+        saving.await.unwrap_or_else(|e| {
+            error!("WAV save task panicked: {}", e);
+            false
+        })
+    }
+}
+
+/// Adds a saved recording to history without text, to be re-transcribed.
+fn save_untranscribed(hm: &HistoryManager, file_name: String, post_process: bool) {
+    if let Err(e) = hm.save_entry(
+        file_name,
+        String::new(),
+        post_process,
+        PostProcessRecord::default(),
+        None,
+        None,
+    ) {
+        error!("Failed to save history entry without text: {}", e);
+    }
 }
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -784,17 +827,19 @@ impl ShortcutAction for TranscribeAction {
         let cancel_generation = rm.cancel_generation();
 
         tauri::async_runtime::spawn(async move {
-            let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
+            let guard = FinishGuard(ah.clone(), Arc::clone(&tm));
             debug!(
                 "Starting async transcription task for binding: {}",
                 binding_id
             );
 
             let stop_recording_time = Instant::now();
-            if let Some(samples) = rm.stop_recording(&binding_id, cancel_generation) {
-                // Read now: by the time transcribing ends, another take may
-                // have replaced it.
-                let input_silent = rm.last_input_silent();
+            if let Some(RecordedAudio {
+                samples,
+                input_silent,
+                rejected,
+            }) = rm.stop_recording(&binding_id, cancel_generation)
+            {
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),
@@ -810,21 +855,25 @@ impl ShortcutAction for TranscribeAction {
                 }
 
                 if samples.is_empty() {
-                    debug!("Recording produced no audio samples; skipping persistence");
+                    debug!("Recording produced no audio samples");
                     // Tear down any streaming worker so its channel doesn't leak
                     // and block the next start_stream.
                     tm.cancel_stream();
                     finish_without_text(&ah, input_silent, 0, stop_time);
+                    // End the dictation first, so the next one doesn't wait for this save.
+                    drop(guard);
+                    if let Some(rejected) = rejected {
+                        info!("VAD kept none of the recording; saving it unfiltered to history");
+                        let (file_name, wav_path) = new_recording_file(&hm);
+                        if start_saving(wav_path, rejected).await {
+                            save_untranscribed(&hm, file_name, post_process);
+                        }
+                    }
                 } else {
                     // Save WAV concurrently with transcription
                     let sample_count = samples.len();
-                    let file_name = format!("handy-{}.wav", chrono::Utc::now().timestamp());
-                    let wav_path = hm.recordings_dir().join(&file_name);
-                    let wav_path_for_verify = wav_path.clone();
-                    let samples_for_wav = samples.clone();
-                    let wav_handle = tauri::async_runtime::spawn_blocking(move || {
-                        crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
-                    });
+                    let (file_name, wav_path) = new_recording_file(&hm);
+                    let wav_saving = start_saving(wav_path, samples.clone());
 
                     // Transcribe concurrently with WAV save: the live decode's
                     // result when it has one (all audio was already fed to it),
@@ -833,29 +882,7 @@ impl ShortcutAction for TranscribeAction {
                     let transcription_time = Instant::now();
                     let transcription_result = tm.transcribe_recording(samples);
 
-                    // Await WAV save and verify
-                    let wav_saved = match wav_handle.await {
-                        Ok(Ok(())) => {
-                            match crate::audio_toolkit::verify_wav_file(
-                                &wav_path_for_verify,
-                                sample_count,
-                            ) {
-                                Ok(()) => true,
-                                Err(e) => {
-                                    error!("WAV verification failed: {}", e);
-                                    false
-                                }
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            error!("Failed to save WAV file: {}", e);
-                            false
-                        }
-                        Err(e) => {
-                            error!("WAV save task panicked: {}", e);
-                            false
-                        }
-                    };
+                    let wav_saved = wav_saving.await;
 
                     if rm.was_cancelled_since(cancel_generation) {
                         debug!("Transcription operation cancelled before output handling");
@@ -1075,16 +1102,7 @@ impl ShortcutAction for TranscribeAction {
                             );
                             // Save entry with empty text so user can retry
                             if wav_saved {
-                                if let Err(save_err) = hm.save_entry(
-                                    file_name,
-                                    String::new(),
-                                    post_process,
-                                    PostProcessRecord::default(),
-                                    None,
-                                    None,
-                                ) {
-                                    error!("Failed to save failed history entry: {}", save_err);
-                                }
+                                save_untranscribed(&hm, file_name, post_process);
                             }
                             set_tray_state(&ah, TrayIconState::Idle);
                             emit_transcription_complete(

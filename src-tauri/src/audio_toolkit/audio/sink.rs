@@ -75,6 +75,9 @@ pub struct CapturedAudio {
     /// (pre-VAD) was exactly zero, or at least `SILENT_INPUT_PERCENT` were and
     /// VAD kept nothing. False when no audio arrived at all.
     pub input_silent: bool,
+    /// The unfiltered recording when VAD kept none of it, in case VAD missed
+    /// speech. `None` if it is 3 s or shorter, or exactly zero throughout.
+    pub rejected: Option<Vec<f32>>,
     /// The detector the recording borrowed, for the next one.
     pub vad: CaptureVad,
 }
@@ -94,6 +97,8 @@ pub struct CaptureSink {
     /// Told when the device goes silent (`true`) and when sound returns (`false`).
     silence: mpsc::Sender<bool>,
     samples: Vec<f32>,
+    /// Everything received, padding excluded; emptied once VAD keeps a frame.
+    unfiltered: Vec<f32>,
     /// Samples received before VAD, padding excluded.
     received_samples: usize,
     /// How many of `received_samples` were exactly zero.
@@ -107,6 +112,9 @@ const SILENT_INPUT_PERCENT: usize = 90;
 
 /// This many zeros in a row (3 s) mean the microphone is silent.
 const SILENT_RUN_SAMPLES: usize = 3 * constants::WHISPER_SAMPLE_RATE as usize;
+
+/// A rejected recording is handed back only if longer than this (3 s).
+const REJECTED_MIN_SAMPLES: usize = 3 * constants::WHISPER_SAMPLE_RATE as usize;
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
 const VISUALIZER_WINDOW: usize = 512;
@@ -143,6 +151,7 @@ impl CaptureSink {
             ready: Some(ready),
             silence,
             samples: Vec::new(),
+            unfiltered: Vec::new(),
             received_samples: 0,
             zero_samples: 0,
             zero_run: 0,
@@ -173,8 +182,11 @@ impl CaptureSink {
                 );
             }
         }
+        let worth_keeping = self.unfiltered.len() > REJECTED_MIN_SAMPLES
+            && self.zero_samples < self.received_samples;
         CapturedAudio {
             input_silent: self.input_silent(),
+            rejected: worth_keeping.then_some(self.unfiltered),
             samples: self.samples,
             vad: self.vad,
         }
@@ -233,6 +245,10 @@ impl Sink for CaptureSink {
             return;
         }
 
+        if self.samples.is_empty() {
+            self.unfiltered.extend_from_slice(real);
+        }
+
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
         match self
@@ -241,7 +257,11 @@ impl Sink for CaptureSink {
             .push_frame(chunk.samples)
             .unwrap_or(VadFrame::Speech(chunk.samples))
         {
-            VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
+            VadFrame::Speech(frame) => {
+                // Frees it, so a dictation never holds two copies of its audio.
+                self.unfiltered = Vec::new();
+                Self::emit(&mut self.samples, &self.on_audio, frame);
+            }
             VadFrame::Noise => {}
         }
     }
