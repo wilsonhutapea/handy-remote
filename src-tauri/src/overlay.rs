@@ -699,6 +699,23 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
     });
 }
 
+/// Shows `notice` inside the recording's overlay, which keeps its cancel button
+/// and transcript, or takes it away with `None`. Does nothing once `is_current`
+/// says that recording has ended.
+pub fn set_recording_notice(
+    app_handle: &AppHandle,
+    notice: Option<Notice>,
+    is_current: impl FnOnce() -> bool + Send + 'static,
+) {
+    let handle = app_handle.clone();
+    // Checked on the main thread, where a stop or a new session queues its overlay.
+    let _ = app_handle.run_on_main_thread(move || {
+        if is_current() {
+            let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
+        }
+    });
+}
+
 /// Hides the notice early, unless a new session has replaced it.
 pub fn dismiss_overlay_notice(app_handle: &AppHandle) {
     let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);

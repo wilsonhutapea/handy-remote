@@ -39,6 +39,7 @@ const FRAME: usize = 4;
 struct Harness {
     sink: CaptureSink,
     ready: mpsc::Receiver<()>,
+    silence: mpsc::Receiver<bool>,
     fed: Arc<Mutex<Vec<f32>>>,
     hangover: Arc<Mutex<Option<usize>>>,
     resets: Arc<Mutex<usize>>,
@@ -58,16 +59,19 @@ fn harness(policy: VadPolicy) -> Harness {
     };
     let on_levels: LevelCallback = Arc::new(|_| {});
     let (ready_tx, ready) = mpsc::channel();
+    let (silence_tx, silence) = mpsc::channel();
     let sink = CaptureSink::new(
         CaptureVad::new(Box::new(vad), 10, 20),
         policy,
         on_levels,
         on_audio,
         ready_tx,
+        silence_tx,
     );
     Harness {
         sink,
         ready,
+        silence,
         fed,
         hangover,
         resets,
@@ -233,4 +237,71 @@ fn finish_returns_the_detector_for_the_next_recording() {
     let captured = h.sink.finish();
     assert_eq!(captured.vad.frame_samples(), FRAME);
     assert_eq!(captured.vad.hangover_for(VadPolicy::Streaming), 20);
+}
+
+/// 100 ms, so the 3 s limit is 30 chunks.
+const TENTH: usize = 1_600;
+
+fn feed_zeros(h: &mut Harness, samples: usize) {
+    let zeros = [0.0; TENTH];
+    for start in (0..samples).step_by(TENTH) {
+        let len = TENTH.min(samples - start);
+        h.sink.process_chunk(chunk(&zeros[..len], len));
+    }
+}
+
+fn silence_changes(h: &Harness) -> Vec<bool> {
+    h.silence.try_iter().collect()
+}
+
+#[test]
+fn three_seconds_of_zeros_report_silence_once() {
+    let mut h = harness(VadPolicy::Disabled);
+    feed_zeros(&mut h, 47_999);
+    assert!(silence_changes(&h).is_empty());
+
+    feed_zeros(&mut h, 1);
+    assert_eq!(silence_changes(&h), [true]);
+
+    feed_zeros(&mut h, 96_000);
+    assert!(silence_changes(&h).is_empty());
+}
+
+#[test]
+fn returning_sound_ends_the_silence_and_a_new_run_reports_again() {
+    let mut h = harness(VadPolicy::Disabled);
+    feed_zeros(&mut h, 48_000);
+    h.sink.process_chunk(chunk(&[0.0, 0.01, 0.0, 0.0], FRAME));
+    assert_eq!(silence_changes(&h), [true, false]);
+
+    // The two zeros after the sound already count.
+    feed_zeros(&mut h, 47_997);
+    assert!(silence_changes(&h).is_empty());
+    feed_zeros(&mut h, 1);
+    assert_eq!(silence_changes(&h), [true]);
+}
+
+#[test]
+fn any_sound_restarts_the_zero_run() {
+    let mut h = harness(VadPolicy::Disabled);
+    for _ in 0..3 {
+        feed_zeros(&mut h, 47_000);
+        h.sink.process_chunk(chunk(&[0.00003; FRAME], FRAME));
+    }
+    assert!(silence_changes(&h).is_empty());
+}
+
+#[test]
+fn padding_does_not_count_towards_the_zero_run() {
+    let mut h = harness(VadPolicy::Disabled);
+    feed_zeros(&mut h, 47_998);
+    h.sink.process_chunk(chunk(&[0.0; FRAME], 1));
+    assert!(silence_changes(&h).is_empty());
+}
+
+#[test]
+fn silence_reports_end_with_the_recording() {
+    let h = harness(VadPolicy::Offline);
+    let _ = h.sink.finish();
+    assert!(h.silence.recv().is_err());
 }

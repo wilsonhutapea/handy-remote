@@ -91,15 +91,22 @@ pub struct CaptureSink {
     /// Signalled on the first chunk: the device is delivering audio. Silence
     /// counts; readiness is not speech.
     ready: Option<mpsc::Sender<()>>,
+    /// Told when the device goes silent (`true`) and when sound returns (`false`).
+    silence: mpsc::Sender<bool>,
     samples: Vec<f32>,
     /// Samples received before VAD, padding excluded.
     received_samples: usize,
     /// How many of `received_samples` were exactly zero.
     zero_samples: usize,
+    /// Consecutive exact zeros up to the latest sample received.
+    zero_run: usize,
 }
 
 /// Below 100 because a muted device can still send a short blip.
 const SILENT_INPUT_PERCENT: usize = 90;
+
+/// This many zeros in a row (3 s) mean the microphone is silent.
+const SILENT_RUN_SAMPLES: usize = 3 * constants::WHISPER_SAMPLE_RATE as usize;
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
 const VISUALIZER_WINDOW: usize = 512;
@@ -114,6 +121,7 @@ impl CaptureSink {
         on_levels: LevelCallback,
         on_audio: AudioFrameCallback,
         ready: mpsc::Sender<()>,
+        silence: mpsc::Sender<bool>,
     ) -> Self {
         if policy != VadPolicy::Disabled {
             let hangover = vad.hangover_for(policy);
@@ -133,9 +141,11 @@ impl CaptureSink {
             on_levels,
             on_audio,
             ready: Some(ready),
+            silence,
             samples: Vec::new(),
             received_samples: 0,
             zero_samples: 0,
+            zero_run: 0,
         }
     }
 
@@ -181,6 +191,20 @@ impl CaptureSink {
             && self.zero_samples * 100 >= self.received_samples * required_percent
     }
 
+    /// Reports only changes, to keep the delivery thread cheap.
+    fn track_zero_run(&mut self, real: &[f32], zeros: usize) {
+        let was_silent = self.zero_run >= SILENT_RUN_SAMPLES;
+        if zeros == real.len() {
+            self.zero_run += zeros;
+        } else {
+            self.zero_run = real.iter().rev().take_while(|&&s| s == 0.0).count();
+        }
+        let silent = self.zero_run >= SILENT_RUN_SAMPLES;
+        if silent != was_silent {
+            let _ = self.silence.send(silent);
+        }
+    }
+
     fn emit(samples: &mut Vec<f32>, on_audio: &AudioFrameCallback, frame: &[f32]) {
         samples.extend_from_slice(frame);
         on_audio(frame);
@@ -196,7 +220,9 @@ impl Sink for CaptureSink {
         // Mono by construction: the recorder mixes down or picks one channel.
         let real = &chunk.samples[..chunk.valid_frames];
         self.received_samples += real.len();
-        self.zero_samples += real.iter().filter(|&&s| s == 0.0).count();
+        let zeros = real.iter().filter(|&&s| s == 0.0).count();
+        self.zero_samples += zeros;
+        self.track_zero_run(real, zeros);
 
         if let Some(levels) = self.visualizer.feed(real) {
             (self.on_levels)(levels);

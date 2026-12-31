@@ -552,16 +552,24 @@ fn open_microphone_on_channel(
 
 /* ──────────────────────────────────────────────────────────────── */
 
-/// One recording session's first-sample notification. Waiting on this never
-/// blocks the shortcut coordinator: callers hand it to a dedicated worker.
+/// One recording session's first-sample and silence notifications. Waiting on
+/// these never blocks the shortcut coordinator: callers hand it to a dedicated
+/// worker.
 pub struct RecordingReadiness {
-    receiver: mpsc::Receiver<()>,
+    ready: mpsc::Receiver<()>,
+    silence: mpsc::Receiver<bool>,
     generation: u64,
 }
 
 impl RecordingReadiness {
-    pub fn wait(self) -> bool {
-        self.receiver.recv().is_ok()
+    pub fn wait(&self) -> bool {
+        self.ready.recv().is_ok()
+    }
+
+    /// Yields `true` when the microphone has sent only zeros for 3 s and `false`
+    /// when sound returns. Blocks between changes; ends with the recording.
+    pub fn silence_changes(&self) -> impl Iterator<Item = bool> + '_ {
+        self.silence.iter()
     }
 
     pub fn generation(&self) -> u64 {
@@ -1163,13 +1171,15 @@ impl AudioRecordingManager {
                 return Err(e);
             }
 
-            let (ready_tx, receiver) = mpsc::channel();
+            let (ready_tx, ready) = mpsc::channel();
+            let (silence_tx, silence) = mpsc::channel();
             let sink = CaptureSink::new(
                 self.lend_vad()?,
                 vad_policy,
                 Arc::clone(&self.on_levels),
                 Arc::clone(&self.on_audio),
                 ready_tx,
+                silence_tx,
             );
 
             let recorder = self.recorder.lock().unwrap();
@@ -1189,7 +1199,8 @@ impl AudioRecordingManager {
                     );
                     debug!("Recording requested for binding {binding_id}");
                     return Ok(RecordingReadiness {
-                        receiver,
+                        ready,
+                        silence,
                         generation,
                     });
                 }

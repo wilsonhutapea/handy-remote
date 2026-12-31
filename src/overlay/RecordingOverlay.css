@@ -181,7 +181,7 @@
   width: var(--ov-work-w);
 }
 
-/* Notice: badge and title, in the pill and the Live panel. */
+/* A notice that a click dismisses, so not one shown while recording. */
 .scard.cnotice {
   cursor: pointer;
 }
@@ -199,6 +199,9 @@
   justify-content: center;
   gap: 7px;
   padding: 0 13px;
+}
+.sbase.snotice.cancellable {
+  grid-template-columns: auto minmax(0, max-content) auto;
 }
 .nglyph {
   display: block;

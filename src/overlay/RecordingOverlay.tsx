@@ -43,6 +43,9 @@ const OVERLAY_FADE_MS = 300;
 // 13px padding on each side, the 16px badge and its 7px gap.
 const NOTICE_PILL_CHROME = 49;
 
+// The 22px cancel button and its 7px gap.
+const NOTICE_CANCEL_WIDTH = 29;
+
 const RecordingOverlay: React.FC = () => {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
@@ -94,10 +97,14 @@ const RecordingOverlay: React.FC = () => {
 
   useEffect(() => {
     const setupEventListeners = async () => {
-      const unlistenNotice = await listen<Notice>("overlay-notice", (event) => {
-        clearTimeout(fadeTimerRef.current);
-        setNotice(event.payload);
-      });
+      // Null ends a running recording's notice.
+      const unlistenNotice = await listen<Notice | null>(
+        "overlay-notice",
+        (event) => {
+          clearTimeout(fadeTimerRef.current);
+          setNotice(event.payload);
+        },
+      );
 
       const unlistenShow = await listen("show-overlay", async (event) => {
         const overlayState = event.payload as OverlayState;
@@ -249,7 +256,9 @@ const RecordingOverlay: React.FC = () => {
     setOverflowing(false);
   }, [session]);
 
-  const shownNotice = notice && isNoticeState(state) ? notice : null;
+  const recording =
+    state === "recording" || (state === "streaming" && phase === "listening");
+  const shownNotice = recording || isNoticeState(state) ? notice : null;
   const noticeTitle = shownNotice
     ? t(noticeDisplay(shownNotice.code).title)
     : "";
@@ -338,9 +347,10 @@ const RecordingOverlay: React.FC = () => {
   );
 
   const noticeRow = (
-    <div className="sbase snotice">
+    <div className={`sbase snotice ${recording ? "cancellable" : ""}`}>
       <NoticeBadgeIcon className="nglyph" />
       <span className="nlabel">{noticeTitle}</span>
+      {recording && cancelBtn}
     </div>
   );
   const noticeProbe = shownNotice && (
@@ -348,30 +358,36 @@ const RecordingOverlay: React.FC = () => {
       {noticeTitle}
     </span>
   );
-  const noticeClass = shownNotice ? `cnotice level-${shownNotice.level}` : "";
-  const dismissNotice = shownNotice
-    ? () => commands.dismissOverlayNotice()
-    : undefined;
+  const noticeClass = shownNotice
+    ? `level-${shownNotice.level} ${recording ? "" : "cnotice"}`
+    : "";
+  const noticePillWidth =
+    noticeWidth && noticeWidth + (recording ? NOTICE_CANCEL_WIDTH : 0);
+  // While recording, the notice stays until sound returns.
+  const dismissNotice =
+    shownNotice && !recording
+      ? () => commands.dismissOverlayNotice()
+      : undefined;
 
   // ---- Live overlay: a pill that sculpts open into a panel ----
-  const liveNotice = state === "live_notice" ? shownNotice : null;
-  if (state === "streaming" || liveNotice) {
+  if (state === "streaming" || (state === "live_notice" && shownNotice)) {
     const hasText =
       streamText.committed.length > 0 || streamText.tentative.length > 0;
-    const working = !liveNotice && phase === "working";
-    // A notice keeps the transcript; with none, the panel explains the notice.
+    const working = !shownNotice && phase === "working";
+    // Not while recording: the advice to change microphone would discard it.
     const noticeText =
-      liveNotice && !hasText
-        ? (noticeDisplay(liveNotice.code).explanation?.(t) ?? liveNotice.detail)
+      shownNotice && !recording && !hasText
+        ? (noticeDisplay(shownNotice.code).explanation?.(t) ??
+          shownNotice.detail)
         : null;
     // While listening, a slow model load opens the panel with a notice where the
     // text would be, so speech that isn't transcribing yet doesn't look ignored.
-    const loadingNotice = !liveNotice && modelLoadSlow && !working && !hasText;
+    const loadingNotice = !shownNotice && modelLoadSlow && !working && !hasText;
     // Keep the panel open whenever there's text — even while finalizing — so the
     // transcript stays put under a working spinner instead of collapsing and
     // squishing the text mid-stream. Only fall back to the small working pill
     // when there was no text to preserve.
-    const open = liveNotice
+    const open = shownNotice
       ? hasText || !!noticeText
       : hasText || loadingNotice || (loadNoticeShown && !working);
     const collapsed = working && !hasText;
@@ -384,7 +400,7 @@ const RecordingOverlay: React.FC = () => {
           className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
             isVisible ? "" : "leaving"
           } ${noticeClass}`}
-          style={liveNotice && !open ? { width: noticeWidth } : undefined}
+          style={shownNotice && !open ? { width: noticePillWidth } : undefined}
           onClick={dismissNotice}
         >
           <div className="stext">
@@ -407,14 +423,14 @@ const RecordingOverlay: React.FC = () => {
                   <span className="tentative">{streamText.tentative}</span>
                   {/* Drop the blinking caret once finalizing — it's no longer
                       capturing, and a static spinner conveys the work. */}
-                  {!working && !loadingNotice && !liveNotice && (
+                  {!working && !loadingNotice && !shownNotice && (
                     <span className="scaret" />
                   )}
                 </p>
               </div>
             </div>
           </div>
-          {liveNotice
+          {shownNotice
             ? noticeRow
             : working
               ? workingRow(
@@ -444,7 +460,7 @@ const RecordingOverlay: React.FC = () => {
       {noticeProbe}
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
-        style={shownNotice ? { width: noticeWidth } : undefined}
+        style={shownNotice ? { width: noticePillWidth } : undefined}
         onClick={dismissNotice}
       >
         {shownNotice

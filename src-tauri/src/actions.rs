@@ -11,6 +11,7 @@ use crate::managers::transcription::{
     internet_reachable, transcription_failure_code, Transcription, TranscriptionManager,
 };
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
+use crate::overlay;
 use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
@@ -693,6 +694,21 @@ impl ShortcutAction for TranscribeAction {
                     }
                     if rm_clone.is_recording_readiness_current(generation) {
                         rm_clone.apply_mute();
+                    }
+
+                    for silent in readiness.silence_changes() {
+                        if silent {
+                            warn!("The microphone is sending only digital silence");
+                        } else {
+                            info!("The microphone is sending sound again");
+                        }
+                        let notice = silent.then(|| {
+                            Notice::new(NoticeCode::MicrophoneSilent, NoticeSource::Dictation)
+                        });
+                        let rm = Arc::clone(&rm_clone);
+                        overlay::set_recording_notice(&app_clone, notice, move || {
+                            rm.is_recording_readiness_current(generation)
+                        });
                     }
                 });
             }
