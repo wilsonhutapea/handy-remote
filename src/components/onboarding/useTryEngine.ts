@@ -17,7 +17,7 @@ type TakeResult =
   | { kind: "finale" }
   /** It transcribed, but the cursor wasn't in the note. */
   | { kind: "nothingTyped" }
-  /** The microphone sent only digital silence. */
+  /** The microphone sent digital silence. */
   | { kind: "silent" }
   /** Sound, but no words in it. */
   | { kind: "noWords" };

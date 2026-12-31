@@ -38,7 +38,7 @@ pub enum TranscriptionOutcome {
     Typed,
     /// Nothing was heard, so nothing was typed.
     Empty,
-    /// The microphone sent only digital silence (e.g. muted).
+    /// The microphone sent digital silence (e.g. muted).
     Silent,
     /// Transcribing or pasting failed.
     Failed,
@@ -69,7 +69,7 @@ fn emit_transcription_complete(
     }
 }
 
-/// Nothing to type: `Silent` if the microphone sent only zeros, else `Empty`.
+/// Nothing to type: `Silent` if the microphone sent digital silence, else `Empty`.
 fn empty_outcome(input_silent: bool) -> TranscriptionOutcome {
     if input_silent {
         TranscriptionOutcome::Silent
@@ -78,7 +78,7 @@ fn empty_outcome(input_silent: bool) -> TranscriptionOutcome {
     }
 }
 
-/// Ends a dictation that has nothing to type. A microphone that sent only
+/// Ends a dictation that has nothing to type. A microphone that sent
 /// digital silence (muted, or the wrong default device) gets a notice, so it
 /// doesn't look like the model missed the speech (#1899).
 fn finish_without_text(
@@ -88,7 +88,7 @@ fn finish_without_text(
     stop_time: Instant,
 ) {
     if input_silent {
-        warn!("The microphone sent only digital silence; nothing was transcribed");
+        warn!("The microphone sent digital silence; nothing was transcribed");
         notices::raise(
             app,
             Notice::new(NoticeCode::MicrophoneSilent, NoticeSource::Dictation),

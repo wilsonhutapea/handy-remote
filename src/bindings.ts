@@ -1738,7 +1738,7 @@ export type TranscriptionOutcome =
  */
 "empty" | 
 /**
- * The microphone sent only digital silence (e.g. muted).
+ * The microphone sent digital silence (e.g. muted).
  */
 "silent" | 
 /**

@@ -147,6 +147,64 @@ fn sound_counts_even_when_vad_drops_it() {
 }
 
 #[test]
+fn a_recording_almost_entirely_zeros_is_silent_input_when_vad_keeps_nothing() {
+    let mut h = harness(VadPolicy::Offline);
+    // 9 of 10 frames, plus one zero in the blip: 37 of 40 samples.
+    for _ in 0..9 {
+        h.sink.process_chunk(chunk(&[0.0; FRAME], FRAME));
+    }
+    h.sink.process_chunk(chunk(&[0.0, 0.01, 0.01, 0.01], FRAME));
+    let captured = h.sink.finish();
+    assert!(captured.samples.is_empty());
+    assert!(captured.input_silent);
+}
+
+#[test]
+fn without_speech_ninety_percent_zeros_is_the_silent_input_threshold() {
+    for (ninth, zeros, silent) in [
+        ([0.0, 0.01, 0.01, 0.0], 36, true),
+        ([0.0, 0.01, 0.01, 0.01], 35, false),
+    ] {
+        let mut h = harness(VadPolicy::Offline);
+        for _ in 0..8 {
+            h.sink.process_chunk(chunk(&[0.0; FRAME], FRAME));
+        }
+        h.sink.process_chunk(chunk(&ninth, FRAME));
+        h.sink.process_chunk(chunk(&[0.0, 0.01, 0.01, 0.0], FRAME));
+        assert_eq!(h.sink.finish().input_silent, silent, "{zeros} of 40 zeros");
+    }
+}
+
+#[test]
+fn a_quiet_live_microphone_is_not_silent_input() {
+    let mut h = harness(VadPolicy::Offline);
+    // A quiet noise floor has many exact zeros, but under 90%: 30 of 40 here.
+    for _ in 0..10 {
+        h.sink
+            .process_chunk(chunk(&[0.0, 0.00003, 0.0, 0.0], FRAME));
+    }
+    let captured = h.sink.finish();
+    assert!(captured.samples.is_empty());
+    assert!(!captured.input_silent);
+}
+
+#[test]
+fn mostly_zeros_is_not_silent_input_when_vad_keeps_audio() {
+    // The Disabled policy keeps everything, so a blip there may be speech too.
+    for policy in [VadPolicy::Offline, VadPolicy::Disabled] {
+        let mut h = harness(policy);
+        for _ in 0..19 {
+            h.sink.process_chunk(chunk(&[0.0; FRAME], FRAME));
+        }
+        h.sink.process_chunk(chunk(&[1.0; FRAME], FRAME));
+        assert!(
+            !h.sink.finish().input_silent,
+            "{policy:?} kept audio, so the microphone works"
+        );
+    }
+}
+
+#[test]
 fn vad_keeps_speech_frames_only() {
     let mut h = harness(VadPolicy::Offline);
     h.sink.process_chunk(chunk(&[1.0; FRAME], FRAME));

@@ -613,7 +613,7 @@ pub struct AudioRecordingManager {
     /// retry re-enumerates. The system-default case is never cached — the
     /// recorder resolves the current default itself.
     cached_device: Arc<Mutex<Option<(String, String)>>>,
-    /// The last recording was all-zero samples, not just audio without speech.
+    /// The last recording was digital silence, not just audio without speech.
     last_input_silent: Arc<AtomicBool>,
 }
 
@@ -1334,7 +1334,7 @@ impl AudioRecordingManager {
         self.cancel_generation.load(Ordering::Acquire)
     }
 
-    /// Whether the last stopped recording's device sent only digital silence.
+    /// Whether the last stopped recording's device sent digital silence.
     pub fn last_input_silent(&self) -> bool {
         self.last_input_silent.load(Ordering::Acquire)
     }
