@@ -1182,6 +1182,90 @@ impl TranscriptionManager {
         self.complete(started, samples, live)
     }
 
+    /// Transcribe on the server, if one is set up. `None` leaves it to the
+    /// local model, which is already loading when the server has just failed.
+    fn transcribe_on_server(
+        &self,
+        audio: &[f32],
+        settings: &AppSettings,
+    ) -> Result<Option<Transcription>> {
+        if !settings.remote_transcription_enabled {
+            return Ok(None);
+        }
+        let can_fall_back =
+            settings.remote_transcription_fallback && !settings.selected_model.is_empty();
+        if can_fall_back {
+            if let Some(busy_timeout) = remote_busy_timeout(settings) {
+                self.wait_for_remote_probe(busy_timeout);
+            }
+        }
+        // The probe at recording start already found the server down or
+        // busy: don't wait for it again, the local model is loading.
+        let known_state = if can_fall_back {
+            self.recent_remote_server_state()
+        } else {
+            None
+        };
+        let result = match known_state {
+            Some(RemoteServerState::Offline) => {
+                Err(anyhow::anyhow!("server unreachable at recording start"))
+            }
+            Some(RemoteServerState::Busy) => Err(anyhow::anyhow!(
+                "server busy: no answer within {}ms at recording start",
+                settings.remote_transcription_busy_timeout_ms
+            )),
+            _ => self.transcribe_remote_with_deadline(audio, settings, can_fall_back),
+        };
+        match result {
+            Ok(text) => {
+                self.set_remote_server_state(RemoteServerState::Online);
+                *self.remote_busy_until.lock().unwrap() = None;
+                self.release_fallback_model();
+                Ok(Some(Transcription {
+                    text,
+                    language: None,
+                    transcribed_by: Some(TranscribedBy {
+                        host: Some(server_host(&settings.remote_transcription_url)),
+                        model: settings.remote_transcription_model.clone(),
+                    }),
+                }))
+            }
+            Err(e) => {
+                if e.is::<RemoteUnreachable>() {
+                    self.set_remote_server_state(RemoteServerState::Offline);
+                } else if e.is::<RemoteTimedOut>() && can_fall_back {
+                    self.set_remote_server_state(RemoteServerState::Busy);
+                    *self.remote_busy_until.lock().unwrap() =
+                        Some(Instant::now() + REMOTE_BUSY_HOLD);
+                }
+                if !settings.remote_transcription_fallback {
+                    return Err(e);
+                }
+                if settings.selected_model.is_empty() {
+                    return Err(e.context("no local model selected to fall back on"));
+                }
+                warn!(
+                    "Remote transcription failed ({}); falling back to local model '{}'",
+                    e, settings.selected_model
+                );
+                self.initiate_local_model_load(false);
+                Ok(None)
+            }
+        }
+    }
+
+    /// The local model that is loaded, as History shows it.
+    fn local_transcriber(&self) -> Option<TranscribedBy> {
+        self.get_current_model().map(|id| TranscribedBy {
+            host: None,
+            model: self
+                .model_manager
+                .get_model_info(&id)
+                .map(|info| info.name)
+                .unwrap_or(id),
+        })
+    }
+
     /// The final text of one transcription, from its live result or else a
     /// batch run of `audio`. Every transcription finishes here.
     fn complete(
@@ -1209,70 +1293,10 @@ impl TranscriptionManager {
             });
         }
 
-        // Get current settings for configuration
-        let settings = get_settings(&self.app_handle);
-
-        if settings.remote_transcription_enabled {
-            let can_fall_back =
-                settings.remote_transcription_fallback && !settings.selected_model.is_empty();
-            if can_fall_back {
-                if let Some(busy_timeout) = remote_busy_timeout(&settings) {
-                    self.wait_for_remote_probe(busy_timeout);
-                }
-            }
-            // The probe at recording start already found the server down or
-            // busy: don't wait for it again, the local model is loading.
-            let known_state = if can_fall_back {
-                self.recent_remote_server_state()
-            } else {
-                None
-            };
-            let result = match known_state {
-                Some(RemoteServerState::Offline) => {
-                    Err(anyhow::anyhow!("server unreachable at recording start"))
-                }
-                Some(RemoteServerState::Busy) => Err(anyhow::anyhow!(
-                    "server busy: no answer within {}ms at recording start",
-                    settings.remote_transcription_busy_timeout_ms
-                )),
-                _ => self.transcribe_remote_with_deadline(&audio, &settings, can_fall_back),
-            };
-            match result {
-                Ok(text) => {
-                    self.set_remote_server_state(RemoteServerState::Online);
-                    *self.remote_busy_until.lock().unwrap() = None;
-                    self.release_fallback_model();
-                    return Ok(Transcription {
-                        text,
-                        language: None,
-                        transcribed_by: Some(TranscribedBy {
-                            host: Some(server_host(&settings.remote_transcription_url)),
-                            model: settings.remote_transcription_model.clone(),
-                        }),
-                    });
-                }
-                Err(e) => {
-                    if e.is::<RemoteUnreachable>() {
-                        self.set_remote_server_state(RemoteServerState::Offline);
-                    } else if e.is::<RemoteTimedOut>() && can_fall_back {
-                        self.set_remote_server_state(RemoteServerState::Busy);
-                        *self.remote_busy_until.lock().unwrap() =
-                            Some(Instant::now() + REMOTE_BUSY_HOLD);
-                    }
-                    if !settings.remote_transcription_fallback {
-                        return Err(e);
-                    }
-                    if settings.selected_model.is_empty() {
-                        return Err(e.context("no local model selected to fall back on"));
-                    }
-                    warn!(
-                        "Remote transcription failed ({}); falling back to local model '{}'",
-                        e, settings.selected_model
-                    );
-                    // The wait below picks up this load like any other.
-                    self.initiate_local_model_load(false);
-                }
-            }
+        if let Some(transcription) =
+            self.transcribe_on_server(&audio, &get_settings(&self.app_handle))?
+        {
+            return Ok(transcription);
         }
 
         let outcome = match live {
@@ -1311,14 +1335,7 @@ impl TranscriptionManager {
         }
 
         // Read before the unload below forgets which model ran.
-        let transcribed_by = self.get_current_model().map(|id| TranscribedBy {
-            host: None,
-            model: self
-                .model_manager
-                .get_model_info(&id)
-                .map(|info| info.name)
-                .unwrap_or(id),
-        });
+        let transcribed_by = self.local_transcriber();
 
         self.maybe_unload_immediately("transcription");
 

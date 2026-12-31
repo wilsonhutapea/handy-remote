@@ -315,8 +315,16 @@ impl TranscriptionJobManager {
             cancelled,
             percent: Cell::new(0),
         };
-        let Some(Transcription { text, language, .. }) =
+        let transcription = if entry.source_name.is_some() {
             tm.transcribe_in_chunks(samples, &control)?
+        } else {
+            tm.transcribe_dictation_again(samples, &control)?
+        };
+        let Some(Transcription {
+            text,
+            language,
+            transcribed_by,
+        }) = transcription
         else {
             return Ok(JobEnd::Cancelled);
         };
@@ -337,7 +345,13 @@ impl TranscriptionJobManager {
             return Ok(JobEnd::Cancelled);
         }
         let post_process_failed = processed.post_process_failed;
-        hm.update_transcription(entry.id, text, processed.post_process, language)?;
+        hm.update_transcription(
+            entry.id,
+            text,
+            processed.post_process,
+            language,
+            transcribed_by,
+        )?;
         Ok(JobEnd::Finished {
             post_process_failed,
         })

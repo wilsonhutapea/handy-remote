@@ -13,6 +13,7 @@ use super::{
 use crate::audio_toolkit::chunking::Chunker;
 use crate::engine_supervisor::EngineError;
 use crate::managers::audio::create_detector;
+use crate::settings::get_settings;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
 const MAX_CHUNK_ATTEMPTS: usize = 3;
@@ -33,6 +34,19 @@ pub trait ChunkControl {
 }
 
 impl TranscriptionManager {
+    /// Transcribe a saved dictation again the way a new one is: on the
+    /// server when one is set up, else (or as its fallback) in chunks here.
+    pub fn transcribe_dictation_again(
+        &self,
+        audio: Vec<f32>,
+        control: &dyn ChunkControl,
+    ) -> Result<Option<Transcription>> {
+        match self.transcribe_on_server(&audio, &get_settings(&self.app_handle))? {
+            Some(transcription) => Ok(Some(transcription)),
+            None => self.transcribe_in_chunks(audio, control),
+        }
+    }
+
     /// Transcribe `audio` chunk by chunk with the selected model, one
     /// paragraph per chunk. `None` if `control` stopped it.
     pub fn transcribe_in_chunks(
@@ -51,7 +65,7 @@ impl TranscriptionManager {
         }
 
         self.touch_activity();
-        // File jobs always run on the local model, even with an external server.
+        // Files always run on the local model, even with an external server.
         self.initiate_local_model_load(false);
         // Read once: the model can't change until the job ends.
         let BatchContext {
@@ -135,7 +149,7 @@ impl TranscriptionManager {
         Ok(Some(Transcription {
             text: paragraphs.join("\n\n"),
             language: Some(language),
-            transcribed_by: None,
+            transcribed_by: self.local_transcriber(),
         }))
     }
 }

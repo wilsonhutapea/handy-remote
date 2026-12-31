@@ -174,6 +174,14 @@ pub struct HistoryManager {
     db_path: PathBuf,
 }
 
+/// What transcribed an entry, as its two columns.
+fn split_engine(transcribed_by: Option<TranscribedBy>) -> (Option<String>, Option<String>) {
+    match transcribed_by {
+        Some(by) => (by.host, Some(by.model)),
+        None => (None, None),
+    }
+}
+
 /// A transcription's language as its two columns.
 fn split_language(language: Option<LanguageDecision>) -> (Option<String>, Option<LanguageSource>) {
     match language {
@@ -388,10 +396,7 @@ impl HistoryManager {
         transcribed_by: Option<TranscribedBy>,
     ) -> Result<HistoryEntry> {
         let (language, language_source) = split_language(language);
-        let (engine_host, engine_model) = match transcribed_by {
-            Some(by) => (by.host, Some(by.model)),
-            None => (None, None),
-        };
+        let (engine_host, engine_model) = split_engine(transcribed_by);
         let entry = self.insert_entry(HistoryEntry {
             id: 0,
             file_name,
@@ -518,6 +523,7 @@ impl HistoryManager {
         transcription_text: String,
         post_process: PostProcessRecord,
         language: Option<LanguageDecision>,
+        transcribed_by: Option<TranscribedBy>,
     ) -> Result<HistoryEntry> {
         let conn = self.get_connection()?;
         Self::update_transcription_with_conn(
@@ -526,20 +532,23 @@ impl HistoryManager {
             transcription_text,
             post_process,
             language,
+            transcribed_by,
         )?;
         debug!("Updated transcription for history entry {}", id);
         self.announce_updated(&conn, id)
     }
 
-    /// A retranscription replaces every post-process field with the new run's.
+    /// A retranscription replaces the engine and post-process fields with the new run's.
     fn update_transcription_with_conn(
         conn: &Connection,
         id: i64,
         transcription_text: String,
         post_process: PostProcessRecord,
         language: Option<LanguageDecision>,
+        transcribed_by: Option<TranscribedBy>,
     ) -> Result<()> {
         let (language, language_source) = split_language(language);
+        let (engine_host, engine_model) = split_engine(transcribed_by);
         let updated = conn.execute(
             "UPDATE transcription_history
              SET transcription_text = ?1,
@@ -547,19 +556,21 @@ impl HistoryManager {
                  post_process_prompt = ?3,
                  language = ?4,
                  language_source = ?5,
-                 engine_host = NULL,
-                 engine_model = NULL,
+                 engine_host = ?6,
+                 engine_model = ?7,
                  latency_ms = NULL,
-                 post_process_provider = ?6,
-                 post_process_model = ?7,
-                 post_process_ms = ?8
-             WHERE id = ?9",
+                 post_process_provider = ?8,
+                 post_process_model = ?9,
+                 post_process_ms = ?10
+             WHERE id = ?11",
             params![
                 transcription_text,
                 post_process.text,
                 post_process.prompt,
                 language,
                 language_source.map(LanguageSource::as_str),
+                engine_host,
+                engine_model,
                 post_process.provider,
                 post_process.model,
                 post_process.duration_ms,
@@ -1065,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn retranscribing_replaces_the_post_process_fields() {
+    fn retranscribing_replaces_the_engine_and_post_process_fields() {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");
         HistoryManager::apply_migrations(&mut conn).expect("migrate");
         conn.execute(
@@ -1090,6 +1101,10 @@ mod tests {
                 ..Default::default()
             },
             None,
+            Some(TranscribedBy {
+                host: Some("speech.example.com".into()),
+                model: "MAI-Transcribe-2.5".into(),
+            }),
         )
         .unwrap();
         let entry = latest(&conn);
@@ -1099,6 +1114,8 @@ mod tests {
         assert_eq!(entry.post_process_model, None);
         assert_eq!(entry.post_process_ms, Some(30_000));
         assert_eq!(entry.latency_ms, None);
+        assert_eq!(entry.engine_host.as_deref(), Some("speech.example.com"));
+        assert_eq!(entry.engine_model.as_deref(), Some("MAI-Transcribe-2.5"));
         assert!(entry.post_process_requested);
     }
 
