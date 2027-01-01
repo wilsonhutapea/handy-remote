@@ -22,7 +22,8 @@ type OverlayState =
   | "transcribing"
   | "processing"
   | "notice"
-  | "live_notice";
+  | "live_notice"
+  | "learned_word";
 
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
@@ -39,6 +40,8 @@ const SLOW_MODEL_LOAD_MS = 2000;
 
 // Matches the delay in `hide_recording_overlay`, so a notice can fade out.
 const OVERLAY_FADE_MS = 300;
+
+const LEARNED_WORD_HOLD_MS = 5000;
 
 // 13px padding on each side, the 16px badge and its 7px gap.
 const NOTICE_PILL_CHROME = 49;
@@ -83,6 +86,8 @@ const RecordingOverlay: React.FC = () => {
   // while overflowing, so the resting first line stays crisp flush under the pill.
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [learnedWord, setLearnedWord] = useState<string | null>(null);
+  const [learnedWordHovered, setLearnedWordHovered] = useState(false);
   const [noticeWidth, setNoticeWidth] = useState<number>();
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -106,10 +111,19 @@ const RecordingOverlay: React.FC = () => {
         },
       );
 
+      const unlistenLearnedWord = await listen<string>(
+        "overlay-learned-word",
+        (event) => {
+          clearTimeout(fadeTimerRef.current);
+          setLearnedWord(event.payload);
+        },
+      );
+
       const unlistenShow = await listen("show-overlay", async (event) => {
         const overlayState = event.payload as OverlayState;
         clearTimeout(fadeTimerRef.current);
         if (!isNoticeState(overlayState)) setNotice(null);
+        if (overlayState !== "learned_word") setLearnedWord(null);
         // Reset synchronously before settings I/O. A fast microphone can emit
         // recording-ready while the awaits below are in flight; resetting after
         // them would overwrite that event and leave the overlay stuck arming.
@@ -152,6 +166,7 @@ const RecordingOverlay: React.FC = () => {
         clearTimeout(fadeTimerRef.current);
         fadeTimerRef.current = setTimeout(() => {
           setNotice(null);
+          setLearnedWord(null);
           setStreamText({ committed: "", tentative: "" });
         }, OVERLAY_FADE_MS);
       });
@@ -212,6 +227,7 @@ const RecordingOverlay: React.FC = () => {
 
       return () => {
         unlistenNotice();
+        unlistenLearnedWord();
         unlistenShow();
         unlistenHide();
         unlistenReady();
@@ -226,6 +242,20 @@ const RecordingOverlay: React.FC = () => {
 
     setupEventListeners();
   }, []);
+
+  const shownWord = state === "learned_word" ? learnedWord : null;
+  // A pill that goes from under the pointer gets no leave event.
+  useEffect(() => {
+    if (!shownWord) setLearnedWordHovered(false);
+  }, [shownWord]);
+  useEffect(() => {
+    if (!shownWord || !isVisible || learnedWordHovered) return;
+    const id = setTimeout(
+      () => commands.dismissOverlayNotice(),
+      LEARNED_WORD_HOLD_MS,
+    );
+    return () => clearTimeout(id);
+  }, [shownWord, isVisible, learnedWordHovered]);
 
   // Elapsed capture timer starts only once microphone samples are flowing.
   useEffect(() => {
@@ -272,7 +302,7 @@ const RecordingOverlay: React.FC = () => {
     );
   }, [noticeTitle, isVisible]);
 
-  if (!isVisible && !shownNotice) return null;
+  if (!isVisible && !shownNotice && !shownWord) return null;
 
   // Re-pin when the user is within ~a line of the bottom; unpin otherwise.
   const handleStreamScroll = () => {
@@ -368,6 +398,38 @@ const RecordingOverlay: React.FC = () => {
     shownNotice && !recording
       ? () => commands.dismissOverlayNotice()
       : undefined;
+
+  const undoLearnedWord = async (word: string) => {
+    await commands.forgetLearnedWord(word);
+    await commands.dismissOverlayNotice();
+  };
+
+  if (shownWord) {
+    return (
+      <div
+        dir={direction}
+        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+      >
+        <div
+          className="scard compact clearned"
+          onMouseEnter={() => setLearnedWordHovered(true)}
+          onMouseLeave={() => setLearnedWordHovered(false)}
+        >
+          <div className="sbase slearned">
+            <span className="nlabel">
+              {t("overlay.learnedWord", { word: shownWord })}
+            </span>
+            <button
+              className="lundo"
+              onClick={() => undoLearnedWord(shownWord)}
+            >
+              {t("overlay.undoLearnedWord")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ---- Live overlay: a pill that sculpts open into a panel ----
   if (state === "streaming" || (state === "live_notice" && shownNotice)) {

@@ -549,6 +549,21 @@ pub struct AppSettings {
     pub log_level: LogLevel,
     #[serde(default)]
     pub custom_words: Vec<String>,
+    /// Names learned from corrections. Kept apart from `custom_words`, whose fuzzy
+    /// matching is too loose for words nobody has checked.
+    #[serde(default)]
+    pub learned_words: Vec<String>,
+    /// Learned words that the user removed, so they are not learned again.
+    #[serde(default)]
+    pub unlearned_words: Vec<String>,
+    /// Windows only: learn a name when the user corrects it after a dictation.
+    /// See [`crate::corrections`].
+    #[serde(default = "default_true")]
+    pub learn_corrections: bool,
+    /// Windows only: put misheard names right with the ones on screen.
+    /// See [`crate::screen_context`].
+    #[serde(default = "default_true")]
+    pub fix_names_from_screen: bool,
     #[serde(default)]
     pub model_unload_timeout: ModelUnloadTimeout,
     #[serde(default = "default_word_correction_threshold")]
@@ -698,6 +713,10 @@ fn default_remote_transcription_url() -> String {
 
 fn default_remote_transcription_model() -> String {
     "whisper-1".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_remote_transcription_fallback() -> bool {
@@ -1170,6 +1189,10 @@ pub fn get_default_settings() -> AppSettings {
         debug_mode: false,
         log_level: default_log_level(),
         custom_words: Vec::new(),
+        learned_words: Vec::new(),
+        unlearned_words: Vec::new(),
+        learn_corrections: true,
+        fix_names_from_screen: true,
         model_unload_timeout: ModelUnloadTimeout::default(),
         word_correction_threshold: default_word_correction_threshold(),
         history_limit: default_history_limit(),

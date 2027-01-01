@@ -2036,7 +2036,8 @@ fn transcribe_remote(audio: &[f32], settings: &AppSettings, timeout: Duration) -
                 audio_file: audio_file.clone(),
                 model: settings.remote_transcription_model.trim().to_string(),
                 language: language.clone(),
-                custom_words: settings.custom_words.clone(),
+                // Custom words go last: Whisper keeps only the end of a long prompt.
+                custom_words: [&settings.learned_words[..], &settings.custom_words].concat(),
                 response_format: if recheck { "verbose_json" } else { "json" },
                 api_key: api_key.clone(),
                 timeout,
@@ -2686,6 +2687,7 @@ fn post_process_transcription_text(
         } else {
             raw
         };
+        let corrected = crate::corrections::fix_learned_words(&corrected, settings);
 
         let without_fillers = remove_filler_words(
             &corrected,
@@ -2736,7 +2738,7 @@ impl PreviewScript {
 /// Optional text cleanup must never discard a successful model result. The
 /// transform is pure and owns its input, so recovering the untouched text is
 /// safe even if a bug in custom-word or filler filtering unwinds.
-fn fail_open_text_transform<F>(raw: String, transform: F) -> String
+pub(crate) fn fail_open_text_transform<F>(raw: String, transform: F) -> String
 where
     F: FnOnce(String) -> String,
 {

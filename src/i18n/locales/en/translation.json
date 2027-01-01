@@ -590,7 +590,16 @@
         "placeholder": "Add a word",
         "add": "Add",
         "remove": "Remove {{word}}",
-        "duplicate": "\"{{word}}\" already exists"
+        "duplicate": "\"{{word}}\" already exists",
+        "learned": "Learned from a correction"
+      },
+      "fixNamesFromScreen": {
+        "title": "Fix Names from Screen",
+        "description": "Correct misheard names using the names near your cursor and in the window title. Handy compares them on this computer and doesn't upload the screen's text."
+      },
+      "learnCorrections": {
+        "title": "Learn from Corrections",
+        "description": "When you fix a misheard name right after dictating, add it to your words. Learned words are sent to your transcription server, like custom words."
       },
       "voiceActivityDetection": {
         "title": "Voice Activity Detection",
@@ -1056,7 +1065,9 @@
   "overlay": {
     "transcribing": "Transcribing...",
     "processing": "Processing...",
-    "loadingModel": "Loading model..."
+    "loadingModel": "Loading model...",
+    "learnedWord": "Added \"{{word}}\"",
+    "undoLearnedWord": "Undo"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} may be blocking 1 shortcut",

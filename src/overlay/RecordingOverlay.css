@@ -218,6 +218,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A word learned from a correction, with its undo button. */
+.scard.compact.clearned {
+  width: max-content;
+  max-width: calc(100% - 4px);
+}
+.sbase.slearned {
+  grid-template-columns: minmax(0, max-content) auto;
+  gap: 10px;
+  padding: 0 8px 0 14px;
+}
+.lundo {
+  border: 0;
+  border-radius: 12px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  background: var(--s-hair);
+  cursor: pointer;
+}
+.lundo:hover {
+  background: var(--s-accent-soft);
+}
 /* Measures the full title, since the visible one can be cut off. */
 .nlabel.nprobe {
   position: absolute;

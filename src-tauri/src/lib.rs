@@ -9,7 +9,10 @@ mod chinese_script;
 pub mod cli;
 mod clipboard;
 mod commands;
+mod corrections;
 pub mod engine_supervisor;
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+mod english;
 mod helpers;
 mod input;
 mod language_detection;
@@ -17,12 +20,15 @@ mod languages;
 mod llm_client;
 mod managers;
 mod memory;
+mod name_fix;
 mod notices;
 mod overlay;
 mod paste_tx;
 pub mod portable;
 #[cfg(target_os = "linux")]
 mod primary_selection;
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+mod screen_context;
 mod secure_input;
 mod settings;
 mod shortcut;
@@ -32,6 +38,8 @@ mod transcription_coordinator;
 mod transcription_hook;
 mod tray;
 mod tray_i18n;
+#[cfg(target_os = "windows")]
+mod ui_automation;
 mod utils;
 pub mod webkit_renderer;
 
@@ -733,6 +741,9 @@ pub fn run(cli_args: CliArgs) {
             shortcut::delete_post_process_prompt,
             shortcut::set_post_process_selected_prompt,
             shortcut::update_custom_words,
+            shortcut::change_fix_names_from_screen_setting,
+            shortcut::change_learn_corrections_setting,
+            corrections::forget_learned_word,
             shortcut::suspend_all_bindings,
             shortcut::resume_all_bindings,
             shortcut::change_mute_while_recording_setting,

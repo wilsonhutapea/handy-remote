@@ -146,6 +146,10 @@ const settingUpdaters: {
     commands.changeOverlayPositionSetting(value as string),
   debug_mode: (value) => commands.changeDebugModeSetting(value as boolean),
   custom_words: (value) => commands.updateCustomWords(value as string[]),
+  fix_names_from_screen: (value) =>
+    commands.changeFixNamesFromScreenSetting(value as boolean),
+  learn_corrections: (value) =>
+    commands.changeLearnCorrectionsSetting(value as boolean),
   word_correction_threshold: (value) =>
     commands.changeWordCorrectionThresholdSetting(value as number),
   paste_delay_ms: (value) =>

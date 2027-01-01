@@ -2,6 +2,7 @@
 use crate::apple_intelligence;
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::{save_wav_file, verify_wav_file, VadPolicy};
+use crate::corrections;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager, RecordedAudio};
 use crate::managers::history::{HistoryManager, PostProcessRecord};
 use crate::managers::model::ModelManager;
@@ -12,6 +13,7 @@ use crate::managers::transcription::{
 };
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
+use crate::screen_context;
 use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
@@ -586,6 +588,8 @@ impl ShortcutAction for TranscribeAction {
         let start_settings = get_settings(app);
         let remote_enabled = start_settings.remote_transcription_enabled;
         let selected_model = start_settings.selected_model;
+        let fix_names = start_settings.fix_names_from_screen;
+        let known_words = [start_settings.custom_words, start_settings.learned_words].concat();
         let load_started =
             (remote_enabled || !selected_model.is_empty()) && tm.initiate_model_load(true);
         let rm_clone = Arc::clone(&rm);
@@ -615,6 +619,12 @@ impl ShortcutAction for TranscribeAction {
                 }
                 return;
             }
+        }
+
+        if fix_names {
+            screen_context::start_reading(known_words);
+        } else {
+            screen_context::discard();
         }
 
         let binding_id = binding_id.to_string();
@@ -768,6 +778,7 @@ impl ShortcutAction for TranscribeAction {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
             tm.cancel_stream();
+            screen_context::discard();
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
                 notices::raise(
@@ -796,6 +807,7 @@ impl ShortcutAction for TranscribeAction {
         let stop_time = Instant::now();
         debug!("TranscribeAction::stop called for binding: {}", binding_id);
 
+        let screen_names = screen_context::take_current();
         let ah = app.clone();
         let rm = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
         let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
@@ -902,6 +914,7 @@ impl ShortcutAction for TranscribeAction {
                                 transcription_time.elapsed(),
                                 utils::redact_text(&transcription)
                             );
+                            let transcription = screen_names.fix(transcription);
 
                             if post_process {
                                 if use_streaming_overlay {
@@ -974,6 +987,7 @@ impl ShortcutAction for TranscribeAction {
                                 // Taken before the paste thread exists, and so
                                 // before the next session can start.
                                 let session = RECORDING_SESSION.load(Ordering::SeqCst);
+                                let pasted = final_text.clone();
                                 // Off the main thread: paste sleeps between steps, and a
                                 // paste into Handy's own windows needs the main thread free.
                                 std::thread::Builder::new()
@@ -990,8 +1004,9 @@ impl ShortcutAction for TranscribeAction {
 
                                         // A new session may have taken over the
                                         // UI while this paste ran.
-                                        let owns_ui =
-                                            || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+                                        let owns_ui = move || {
+                                            RECORDING_SESSION.load(Ordering::SeqCst) == session
+                                        };
                                         let (outcome, notice) = match utils::paste(
                                             final_text,
                                             ah_clone.clone(),
@@ -1019,6 +1034,9 @@ impl ShortcutAction for TranscribeAction {
                                                         notices::clear(
                                                             &ah_clone,
                                                             NoticeSource::Dictation,
+                                                        );
+                                                        corrections::watch_paste(
+                                                            &ah_clone, pasted, owns_ui,
                                                         );
                                                     }
                                                     let notice = post_process_failed.then(|| {

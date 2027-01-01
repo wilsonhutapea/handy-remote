@@ -57,6 +57,8 @@ const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
+#[cfg(target_os = "windows")]
+const LEARNED_WORD_STATE: &str = "learned_word";
 
 /// How long a notice holds before the overlay fades it.
 const NOTICE_HOLD: Duration = Duration::from_secs(4);
@@ -716,7 +718,32 @@ pub fn set_recording_notice(
     });
 }
 
-/// Hides the notice early, unless a new session has replaced it.
+/// Shows the word Handy just learned, with a button to undo it. The overlay
+/// times and dismisses it like a notice. Does nothing once `is_current` says
+/// that a newer session has started.
+#[cfg(target_os = "windows")]
+pub fn show_learned_word(
+    app_handle: &AppHandle,
+    word: String,
+    is_current: impl FnOnce() -> bool + Send + 'static,
+) {
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let handle = app_handle.clone();
+    // Checked on the main thread, where a new session queues its overlay.
+    let _ = app_handle.run_on_main_thread(move || {
+        if !is_current() {
+            return;
+        }
+        let _ = handle.emit_to("recording_overlay", "overlay-learned-word", word);
+        show_overlay_state_on_main(&handle, LEARNED_WORD_STATE);
+        let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
+    });
+}
+
+/// Hides the notice or learned word early, unless a new session has replaced it.
 pub fn dismiss_overlay_notice(app_handle: &AppHandle) {
     let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
     if OVERLAY_NOTICE_GENERATION.load(Ordering::SeqCst) == shown {

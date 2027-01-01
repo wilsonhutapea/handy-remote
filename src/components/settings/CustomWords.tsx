@@ -1,5 +1,7 @@
 import React, { useState } from "react";
+import { GraduationCap } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { commands } from "@/bindings";
 import { notify } from "@/stores/noticeStore";
 import { useSettings } from "../../hooks/useSettings";
 import { isComposingKeyEvent } from "../../lib/utils/keyboard";
@@ -24,6 +26,11 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
     const { getSetting, updateSetting, isUpdating } = useSettings();
     const [newWord, setNewWord] = useState("");
     const customWords = getSetting("custom_words") || [];
+    const learnedWords = getSetting("learned_words") || [];
+    const words = [
+      ...customWords.map((word) => ({ word, learned: false })),
+      ...learnedWords.map((word) => ({ word, learned: true })),
+    ];
     const normalizedWord = normalizeCustomWord(newWord);
 
     const handleAddWord = () => {
@@ -41,7 +48,11 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
       }
     };
 
-    const handleRemoveWord = (wordToRemove: string) => {
+    const handleRemoveWord = (wordToRemove: string, learned: boolean) => {
+      if (learned) {
+        commands.forgetLearnedWord(wordToRemove);
+        return;
+      }
       updateSetting(
         "custom_words",
         customWords.filter((word) => word !== wordToRemove),
@@ -89,20 +100,28 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
             </Button>
           </div>
         </SettingContainer>
-        {customWords.length > 0 && (
+        {words.length > 0 && (
           <div
             className={`px-4 p-2 ${grouped ? "" : "rounded-lg border border-line"} flex flex-wrap gap-1`}
           >
-            {customWords.map((word) => (
+            {words.map(({ word, learned }) => (
               <Button
-                key={word}
-                onClick={() => handleRemoveWord(word)}
+                key={`${learned}-${word}`}
+                onClick={() => handleRemoveWord(word, learned)}
                 disabled={isUpdating("custom_words")}
                 variant="secondary"
                 size="sm"
                 className="inline-flex items-center gap-1 cursor-pointer"
                 aria-label={t("settings.advanced.customWords.remove", { word })}
+                title={
+                  learned
+                    ? t("settings.advanced.customWords.learned")
+                    : undefined
+                }
               >
+                {learned && (
+                  <GraduationCap className="w-3 h-3" aria-hidden="true" />
+                )}
                 <span>{word}</span>
                 <svg
                   className="w-3 h-3"

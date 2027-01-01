@@ -70,6 +70,7 @@ Handy is a cross-platform desktop speech-to-text application built with Tauri 2.
 - `settings.rs` - Application settings management
 - `notices.rs` - Reports background errors to the user (see [Error notices](#error-notices))
 - `overlay.rs` - Recording overlay window (platform-specific)
+- `name_fix.rs`, `screen_context/`, `corrections/`, `english/`, `ui_automation.rs` - Local name correction from on-screen names and from the user's edits. Screen and field text must never reach a log, request or setting
 - `signal_handle.rs` - `send_transcription_input()` reusable function
 - `utils.rs` - Platform detection helpers
 
