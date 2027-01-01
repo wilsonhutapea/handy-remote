@@ -882,6 +882,54 @@ fn default_post_process_provider_id() -> String {
     "openai".to_string()
 }
 
+pub const AZURE_PROVIDER_ID: &str = "azure";
+pub const GOOGLE_AI_STUDIO_PROVIDER_ID: &str = "google_ai_studio";
+
+/// Turns any address copied from an Azure portal page (resource, project or
+/// full request URL) into the resource's OpenAI-compatible base URL. Returns
+/// `None` for an address that isn't an Azure resource.
+pub fn azure_base_url(address: &str) -> Option<String> {
+    let address = address.trim();
+    let url = reqwest::Url::parse(address)
+        .or_else(|_| reqwest::Url::parse(&format!("https://{address}")))
+        .ok()?;
+    let host = url.host_str()?;
+    [
+        ".services.ai.azure.com",
+        ".openai.azure.com",
+        ".cognitiveservices.azure.com",
+    ]
+    .iter()
+    .any(|suffix| host.ends_with(suffix))
+    .then(|| format!("https://{host}/openai/v1"))
+}
+
+/// Fills the new Azure provider from a custom provider that points at Azure.
+/// The custom provider keeps its values.
+fn copy_custom_azure_setup(settings: &mut AppSettings) {
+    let Some(base_url) = settings
+        .post_process_provider("custom")
+        .and_then(|custom| azure_base_url(&custom.base_url))
+    else {
+        return;
+    };
+    if let Some(azure) = settings.post_process_provider_mut(AZURE_PROVIDER_ID) {
+        azure.base_url = base_url;
+    }
+    if let Some(key) = settings.post_process_api_keys.get("custom").cloned() {
+        settings
+            .post_process_api_keys
+            .insert(AZURE_PROVIDER_ID.to_string(), key);
+    }
+    if let Some(model) = settings.post_process_models.get("custom").cloned() {
+        // Azure wants the deployment name, without a publisher in front
+        let model = model.rsplit('/').next().unwrap_or_default().to_string();
+        settings
+            .post_process_models
+            .insert(AZURE_PROVIDER_ID.to_string(), model);
+    }
+}
+
 fn default_post_process_providers() -> Vec<PostProcessProvider> {
     let mut providers = vec![
         PostProcessProvider {
@@ -957,6 +1005,27 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
         });
     }
 
+    providers.push(PostProcessProvider {
+        id: GOOGLE_AI_STUDIO_PROVIDER_ID.to_string(),
+        label: "Google AI Studio".to_string(),
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
+        allow_base_url_edit: false,
+        models_endpoint: Some("/models".to_string()),
+        supports_structured_output: false,
+        api_format: PostProcessApiFormat::OpenAi,
+    });
+
+    // The address is the user's own Azure resource, so it starts empty
+    providers.push(PostProcessProvider {
+        id: AZURE_PROVIDER_ID.to_string(),
+        label: "Azure".to_string(),
+        base_url: String::new(),
+        allow_base_url_edit: true,
+        models_endpoint: None,
+        supports_structured_output: false,
+        api_format: PostProcessApiFormat::OpenAi,
+    });
+
     // AWS Bedrock via Mantle (OpenAI-compatible endpoint)
     providers.push(PostProcessProvider {
         id: "bedrock_mantle".to_string(),
@@ -993,6 +1062,9 @@ fn default_post_process_api_keys() -> SecretMap {
 fn default_model_for_provider(provider_id: &str) -> String {
     if provider_id == APPLE_INTELLIGENCE_PROVIDER_ID {
         return APPLE_INTELLIGENCE_DEFAULT_MODEL_ID.to_string();
+    }
+    if provider_id == GOOGLE_AI_STUDIO_PROVIDER_ID {
+        return "gemini-3.5-flash-lite".to_string();
     }
     String::new()
 }
@@ -1043,7 +1115,10 @@ fn default_typing_tool() -> TypingTool {
 
 fn ensure_post_process_defaults(settings: &mut AppSettings) -> bool {
     let mut changed = false;
-    for provider in default_post_process_providers() {
+    let azure_is_new = settings.post_process_provider(AZURE_PROVIDER_ID).is_none();
+    let defaults = default_post_process_providers();
+    let order: Vec<String> = defaults.iter().map(|p| p.id.clone()).collect();
+    for provider in defaults {
         // Use match to do a single lookup - either sync existing or add new
         match settings
             .post_process_providers
@@ -1103,6 +1178,14 @@ fn ensure_post_process_defaults(settings: &mut AppSettings) -> bool {
                 changed = true;
             }
         }
+    }
+
+    if azure_is_new {
+        copy_custom_azure_setup(settings);
+        // Providers new to a saved list were added after "Custom"
+        settings
+            .post_process_providers
+            .sort_by_key(|p| order.iter().position(|id| *id == p.id));
     }
 
     changed
@@ -2334,6 +2417,100 @@ mod tests {
         let format_of = |id: &str| settings.post_process_provider(id).unwrap().api_format;
         assert_eq!(format_of("anthropic"), PostProcessApiFormat::Anthropic);
         assert_eq!(format_of("custom"), PostProcessApiFormat::Anthropic);
+    }
+
+    #[test]
+    fn azure_address_is_reduced_to_the_resource_base_url() {
+        let expected = Some("https://my-res.services.ai.azure.com/openai/v1".to_string());
+        for address in [
+            "https://my-res.services.ai.azure.com",
+            " my-res.services.ai.azure.com/ ",
+            "https://my-res.services.ai.azure.com/api/projects/my-project",
+            "https://my-res.services.ai.azure.com/openai/v1/",
+            "https://my-res.services.ai.azure.com/models/chat/completions?api-version=2024-05-01",
+        ] {
+            assert_eq!(azure_base_url(address), expected, "{address}");
+        }
+        for address in [
+            "",
+            "http://localhost:11434/v1",
+            "https://azure.com.example.com/",
+        ] {
+            assert_eq!(azure_base_url(address), None, "{address}");
+        }
+    }
+
+    /// Settings as saved before Azure and Google AI Studio were providers.
+    fn settings_before_azure(custom_url: &str) -> AppSettings {
+        let mut settings = get_default_settings();
+        let new = [AZURE_PROVIDER_ID, GOOGLE_AI_STUDIO_PROVIDER_ID];
+        settings
+            .post_process_providers
+            .retain(|p| !new.contains(&p.id.as_str()));
+        for id in new {
+            settings.post_process_api_keys.remove(id);
+            settings.post_process_models.remove(id);
+        }
+        settings
+            .post_process_provider_mut("custom")
+            .unwrap()
+            .base_url = custom_url.to_string();
+        settings
+            .post_process_api_keys
+            .insert("custom".to_string(), "custom-key".to_string());
+        settings
+            .post_process_models
+            .insert("custom".to_string(), "openai/my-model".to_string());
+        settings
+    }
+
+    #[test]
+    fn azure_provider_starts_from_a_custom_azure_setup() {
+        let project = "https://my-res.services.ai.azure.com/api/projects/my-project";
+        let mut settings = settings_before_azure(project);
+
+        assert!(ensure_post_process_defaults(&mut settings));
+
+        let url_of =
+            |s: &AppSettings, id: &str| s.post_process_provider(id).unwrap().base_url.clone();
+        assert_eq!(
+            url_of(&settings, AZURE_PROVIDER_ID),
+            "https://my-res.services.ai.azure.com/openai/v1"
+        );
+        assert_eq!(
+            settings.post_process_api_keys[AZURE_PROVIDER_ID],
+            "custom-key"
+        );
+        assert_eq!(settings.post_process_models[AZURE_PROVIDER_ID], "my-model");
+        assert_eq!(
+            settings.post_process_models[GOOGLE_AI_STUDIO_PROVIDER_ID],
+            "gemini-3.5-flash-lite"
+        );
+        // The custom provider keeps its values and stays last
+        assert_eq!(url_of(&settings, "custom"), project);
+        assert_eq!(settings.post_process_api_keys["custom"], "custom-key");
+        assert_eq!(settings.post_process_models["custom"], "openai/my-model");
+        assert_eq!(settings.post_process_providers.last().unwrap().id, "custom");
+
+        // It is copied once: a later start doesn't bring back a cleared address
+        settings
+            .post_process_provider_mut(AZURE_PROVIDER_ID)
+            .unwrap()
+            .base_url
+            .clear();
+        assert!(!ensure_post_process_defaults(&mut settings));
+        assert_eq!(url_of(&settings, AZURE_PROVIDER_ID), "");
+    }
+
+    #[test]
+    fn azure_provider_ignores_a_custom_setup_elsewhere() {
+        let mut settings = settings_before_azure("http://localhost:11434/v1");
+
+        assert!(ensure_post_process_defaults(&mut settings));
+
+        let azure = settings.post_process_provider(AZURE_PROVIDER_ID).unwrap();
+        assert_eq!(azure.base_url, "");
+        assert_eq!(settings.post_process_api_keys[AZURE_PROVIDER_ID], "");
     }
 
     #[test]

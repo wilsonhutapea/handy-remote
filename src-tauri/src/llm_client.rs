@@ -1,4 +1,6 @@
-use crate::settings::{PostProcessApiFormat, PostProcessProvider};
+use crate::settings::{
+    PostProcessApiFormat, PostProcessProvider, AZURE_PROVIDER_ID, GOOGLE_AI_STUDIO_PROVIDER_ID,
+};
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
@@ -659,7 +661,16 @@ pub async fn fetch_models(
     api_key: String,
 ) -> Result<Vec<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
-    let url = format!("{}/models", base_url);
+    let url = if provider.id == AZURE_PROVIDER_ID {
+        // Azure's `/models` is its whole catalogue, while requests need the
+        // name of a deployment. Only this older API version lists those.
+        format!(
+            "{}/deployments?api-version=2022-12-01",
+            base_url.trim_end_matches("/v1")
+        )
+    } else {
+        format!("{}/models", base_url)
+    };
 
     debug!("Fetching models from: {}", sanitized_url_for_log(&url));
 
@@ -712,6 +723,14 @@ pub async fn fetch_models(
         for entry in array {
             if let Some(model) = entry.as_str() {
                 models.push(model.to_string());
+            }
+        }
+    }
+
+    if provider.id == GOOGLE_AI_STUDIO_PROVIDER_ID {
+        for model in &mut models {
+            if let Some(name) = model.strip_prefix("models/") {
+                *model = name.to_string();
             }
         }
     }
@@ -966,6 +985,46 @@ mod tests {
         assert!(is_known_rejected(&key));
         // A different model on the same endpoint is tracked separately
         assert!(!is_known_rejected(&endpoint_key(&deepseek, "other-model")));
+    }
+
+    #[tokio::test]
+    async fn google_model_names_lose_their_prefix() {
+        let base_url = serve_one_response(
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"models/gemini-3.5-flash-lite"}]}"#,
+        )
+        .await;
+        let models = fetch_models(
+            &provider(GOOGLE_AI_STUDIO_PROVIDER_ID, &base_url),
+            "key".to_string(),
+        )
+        .await;
+        assert_eq!(models, Ok(vec!["gemini-3.5-flash-lite".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn azure_lists_deployments_instead_of_the_catalogue() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/openai/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            let body = r#"{"object":"list","data":[{"id":"my-deployment","model":"gpt-x"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request[..read]).into_owned()
+        });
+        let models = fetch_models(&provider(AZURE_PROVIDER_ID, &base_url), "key".to_string()).await;
+        assert_eq!(models, Ok(vec!["my-deployment".to_string()]));
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("GET /openai/deployments?api-version=2022-12-01 "),
+            "{request}"
+        );
     }
 
     #[test]

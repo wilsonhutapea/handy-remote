@@ -661,9 +661,10 @@
         },
         "baseUrl": {
           "title": "Base URL",
-          "description": "API base URL for the selected provider. Only the custom provider can be edited.",
+          "description": "API base URL for the selected provider. Only the Azure and Custom providers can be edited.",
           "placeholder": "https://api.openai.com/v1",
-          "placeholderAnthropic": "https://api.anthropic.com/v1"
+          "placeholderAnthropic": "https://api.anthropic.com/v1",
+          "placeholderAzure": "https://your-resource.services.ai.azure.com"
         },
         "apiKey": {
           "title": "API Key",

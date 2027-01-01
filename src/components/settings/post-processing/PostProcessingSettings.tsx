@@ -86,7 +86,7 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </SettingContainer>
           )}
 
-          {state.selectedProvider?.id === "custom" && (
+          {state.selectedProvider?.allow_base_url_edit && (
             <SettingContainer
               title={t("settings.postProcessing.api.baseUrl.title")}
               description={t("settings.postProcessing.api.baseUrl.description")}
@@ -99,11 +99,15 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
                   value={state.baseUrl}
                   onBlur={state.handleBaseUrlChange}
                   placeholder={
-                    state.apiFormat === "anthropic"
+                    state.selectedProviderId === "azure"
                       ? t(
-                          "settings.postProcessing.api.baseUrl.placeholderAnthropic",
+                          "settings.postProcessing.api.baseUrl.placeholderAzure",
                         )
-                      : t("settings.postProcessing.api.baseUrl.placeholder")
+                      : state.apiFormat === "anthropic"
+                        ? t(
+                            "settings.postProcessing.api.baseUrl.placeholderAnthropic",
+                          )
+                        : t("settings.postProcessing.api.baseUrl.placeholder")
                   }
                   disabled={state.isBaseUrlUpdating}
                   className="min-w-[380px]"
