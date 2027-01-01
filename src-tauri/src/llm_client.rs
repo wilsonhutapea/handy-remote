@@ -254,6 +254,10 @@ fn is_loopback(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Connecting takes a fraction of this. The dictation waits for it, and is
+/// pasted as transcribed when it fails.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Process-wide clients, one that follows the system proxy and one that
 /// connects directly for loopback providers. A short idle timeout and TCP
 /// keepalive keep the pool from handing out connections that died during sleep
@@ -269,7 +273,7 @@ fn shared_client(base_url: &str) -> Result<&'static reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .pool_idle_timeout(Duration::from_secs(30))
         .tcp_keepalive(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(10));
+        .connect_timeout(CONNECT_TIMEOUT);
     if direct {
         builder = builder.no_proxy();
     }
@@ -845,6 +849,20 @@ mod tests {
             sanitized_url_for_log("not a URL containing secret"),
             "<invalid URL>"
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_stalls_is_given_up_quickly() {
+        // Accepts the connection, but never answers the TLS handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("https://{}", listener.local_addr().unwrap());
+
+        let started = std::time::Instant::now();
+        let client = shared_client(&base_url).unwrap();
+        let error = client.get(&base_url).send().await.unwrap_err();
+
+        assert!(error.is_connect() && error.is_timeout(), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[tokio::test]

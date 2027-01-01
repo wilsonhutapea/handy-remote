@@ -86,11 +86,26 @@ fn find_correction(pasted: &str, field: &str) -> Option<Correction> {
                 }
                 let heard = old[kept..old_end].join(" ");
                 let typed_words = new[kept..new_end].join(" ");
-                let Some(word) = learnable(&heard, &typed_words) else {
+                let word = learnable(&heard, &typed_words).or_else(|| {
+                    // "Rayner" alone sounds too much like everyday words, and
+                    // with the surname it can be told from them.
+                    let after = Some((kept, old_end + 1, new_end + 1));
+                    let before = kept.checked_sub(1).map(|from| (from, old_end, new_end));
+                    let mut sides = [after, before].into_iter().flatten();
+                    sides.find_map(|(from, old_to, new_to)| {
+                        let full = new.get(from..new_to)?;
+                        let heard = old.get(from..old_to)?.join(" ");
+                        is_all_capitalised(full).then(|| learnable(&heard, &full.join(" ")))?
+                    })
+                });
+                let Some(word) = word else {
                     continue;
                 };
                 // The word lists can't tell a name from a word of another language.
-                if !is_english_around(pasted, &heard) {
+                // A name on its own has no words around it to go by.
+                if !is_english_around(pasted, &heard)
+                    && !(is_all_capitalised(&old) && is_all_capitalised(&new[kept..new_end]))
+                {
                     continue;
                 }
                 let size = (replaced, typed_words.chars().count());
@@ -129,10 +144,13 @@ fn learnable(heard: &str, typed: &str) -> Option<String> {
         && word
             .chars()
             .all(|c| c.is_alphabetic() || " .-_'’&".contains(c));
+    // Both parts have to be heard together, so one may sound like "rain".
+    let parts: Vec<&str> = word.split(' ').collect();
+    let is_full_name = parts.len() > 1 && is_all_capitalised(&parts);
     let is_everyday = word
         .split(|c: char| !c.is_alphabetic() && !"'’".contains(c))
         .all(is_ordinary)
-        || word.split(' ').all(sounds_common);
+        || !is_full_name && word.split(' ').all(sounds_common);
     // "Coolify you" is a name and an edit of the word after it.
     let has_everyday_part = word.contains(' ') && word.split(' ').any(is_ordinary);
     (is_name_like
@@ -143,6 +161,12 @@ fn learnable(heard: &str, typed: &str) -> Option<String> {
         && !is_everyday
         && !has_everyday_part)
         .then_some(word)
+}
+
+fn is_all_capitalised(words: &[&str]) -> bool {
+    words
+        .iter()
+        .all(|word| word.starts_with(char::is_uppercase))
 }
 
 /// The words of `text` without the punctuation around them.
@@ -279,8 +303,51 @@ mod tests {
             ("semua jalanya sudah macet", "semua jalannya sudah macet"),
             ("We say Nonton for watching", "We say nonton for watching"),
             ("nanton film", "nonton film"),
+            ("Nanton film", "Nonton film"),
+            ("Nanton Film", "nonton Film"),
         ] {
             assert_eq!(learned(pasted, field), None, "{field}");
+        }
+    }
+
+    #[test]
+    fn a_name_on_its_own_is_learned() {
+        for (pasted, field, word) in [
+            ("Reiner Siregar", "Rayner Siregar", "Rayner Siregar"),
+            ("Reiner Siregar. ", "Hi Rayner Siregar.", "Rayner Siregar"),
+            ("Open Colify.", "Open Coolify.", "Coolify"),
+        ] {
+            assert_eq!(learned(pasted, field).as_deref(), Some(word), "{field}");
+        }
+        assert!(Watch::start("Reiner Siregar", "Reiner Siregar").is_some());
+    }
+
+    #[test]
+    fn a_name_that_sounds_common_is_learned_with_the_rest_of_it() {
+        for (pasted, field, word) in [
+            (
+                "I met Reiner Siregar at the office",
+                "I met Rayner Siregar at the office",
+                Some("Rayner Siregar"),
+            ),
+            (
+                "We asked about Siregar Reiner",
+                "We asked about Siregar Rayner",
+                Some("Siregar Rayner"),
+            ),
+            ("Ask Reiner about it", "Ask Rayner about it", None),
+            (
+                "We live in Our House here",
+                "We live in Auer House here",
+                None,
+            ),
+            (
+                "I met Reiner at the office",
+                "I met Rayner at the office",
+                None,
+            ),
+        ] {
+            assert_eq!(learned(pasted, field).as_deref(), word, "{field}");
         }
     }
 
